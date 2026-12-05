@@ -7,4 +7,5 @@
 //! `cargo test -p trailryx-federation-grpc --test it <module>::`.
 
 mod across_two_environments;
+mod hybrid_key_exchange;
 mod replication_over_the_wire;

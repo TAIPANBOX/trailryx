@@ -23,12 +23,12 @@ use trailryx_record::{
 ///
 /// Invariant 18: a test that hangs reports nothing at all, which is less than a
 /// wrong answer tells you.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Any free loopback port. The address is an argument rather than a default so
 /// that a peer meant to be reachable from another machine cannot get one by
 /// forgetting to say so.
-fn loopback() -> SocketAddr {
+pub(crate) fn loopback() -> SocketAddr {
     "127.0.0.1:0".parse().expect("a literal address")
 }
 
@@ -36,13 +36,13 @@ fn loopback() -> SocketAddr {
 // Key material
 // ---------------------------------------------------------------------------
 
-struct Ca {
+pub(crate) struct Ca {
     cert: rcgen::Certificate,
     key: KeyPair,
 }
 
 impl Ca {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let key = KeyPair::generate().expect("a key pair");
         let mut params = CertificateParams::new(Vec::new()).expect("ca params");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -53,7 +53,7 @@ impl Ca {
         Self { cert, key }
     }
 
-    fn pem(&self) -> String {
+    pub(crate) fn pem(&self) -> String {
         self.cert.pem()
     }
 
@@ -61,7 +61,7 @@ impl Ca {
     ///
     /// That SAN is the peer's identity. Everything the completeness rule counts
     /// hangs off it being checked rather than announced.
-    fn issue(&self, name: &str) -> (String, String) {
+    pub(crate) fn issue(&self, name: &str) -> (String, String) {
         let key = KeyPair::generate().expect("a key pair");
         let mut params = CertificateParams::new(vec![name.to_owned()]).expect("leaf params");
         params
@@ -77,18 +77,18 @@ impl Ca {
 /// One certificate authority for the whole federation, which is what a signed
 /// peer registry implies: the registry says who the members are, and the CA is
 /// how a member proves it is the one it claims.
-struct Federation {
-    ca: Ca,
+pub(crate) struct Federation {
+    pub(crate) ca: Ca,
 }
 
 impl Federation {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             ca: Ca::new("trailryx federation test ca"),
         }
     }
 
-    fn server_identity(&self, name: &str) -> ServerIdentity {
+    pub(crate) fn server_identity(&self, name: &str) -> ServerIdentity {
         let (cert_pem, key_pem) = self.ca.issue(name);
         ServerIdentity {
             cert_pem,
@@ -97,7 +97,7 @@ impl Federation {
         }
     }
 
-    fn client_identity(&self, name: &str) -> ClientIdentity {
+    pub(crate) fn client_identity(&self, name: &str) -> ClientIdentity {
         let (cert_pem, key_pem) = self.ca.issue(name);
         ClientIdentity {
             cert_pem,
@@ -374,7 +374,7 @@ where
 
     // The hostile peers build their TLS by hand, so they also have to make the
     // same explicit choice `serve` makes for itself.
-    trailryx_federation_grpc::use_aws_lc_rs();
+    trailryx_federation_grpc::use_aws_lc_rs().expect("the pinned provider");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

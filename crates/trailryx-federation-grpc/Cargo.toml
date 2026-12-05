@@ -33,6 +33,13 @@ tokio-stream = "0.1"
 # and pgwire, so a workspace build has rustls with BOTH providers compiled in and
 # rustls then refuses to guess. See `use_aws_lc_rs`.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+# For `trailryx_http::KEY_EXCHANGE_GROUPS`, the one list of key exchange groups
+# the workspace's TLS endpoints offer. Imported rather than copied (invariant 16):
+# a federation that preferred one order and an object-store client another would
+# be two answers to "do we prefer the post-quantum hybrid". Without the `tls`
+# feature on purpose: the list is plain codepoints, and asking for `tls` here would
+# switch the HTTP client's TLS on in every workspace build through unification.
+trailryx-http = { path = "../trailryx-http" }
 
 [build-dependencies]
 tonic-prost-build = "0.14"

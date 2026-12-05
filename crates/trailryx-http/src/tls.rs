@@ -22,13 +22,63 @@
 //! somebody installed on one host. A deployment that needs its own certificate
 //! authority, which in a bank is most of them, supplies it through
 //! [`Tls::with_roots`] rather than by editing the system store.
+//!
+//! # Which key exchange, and why it is written here rather than left to rustls
+//!
+//! [`crate::KEY_EXCHANGE_GROUPS`] is the one place in the workspace that says
+//! which key exchange groups a TLS endpoint of ours offers, and in what order:
+//! the hybrid X25519MLKEM768 first, then X25519, then P-256. [`provider`] builds
+//! this client's provider from it, and the federation transport imports the same
+//! list rather than keeping a copy (invariant 16).
+//!
+//! The order is the whole point. In TLS 1.3 the server takes the first group on
+//! the client's list that it supports, and a client sends a key share only for
+//! what it puts first, so a client that lists X25519 first never negotiates the
+//! hybrid, whatever the server supports. rustls's own aws-lc-rs default puts the
+//! hybrid first only when its `prefer-post-quantum` feature is on, and every crate
+//! here turns rustls's default features off. Feature unification means a build
+//! could still have it on or off depending on what else is compiled in, which is
+//! not a property anyone should have to read `cargo tree` to know. So the list is
+//! in code, and the handshake tests in `tests/it/tls_key_exchange.rs` hold it.
+//!
+//! P-384 is not offered. Nothing this workspace talks to needs it and every peer
+//! that speaks it also speaks P-256, so it would only lengthen the list.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+
+/// [`crate::KEY_EXCHANGE_GROUPS`] as aws-lc-rs groups, in the same order.
+///
+/// A codepoint aws-lc-rs does not implement is dropped rather than a panic, and
+/// `every_pinned_codepoint_is_one_aws_lc_rs_group` is what refuses that.
+pub fn key_exchange_groups() -> Vec<&'static dyn SupportedKxGroup> {
+    crate::KEY_EXCHANGE_GROUPS
+        .iter()
+        .filter_map(|code| {
+            aws_lc_rs::ALL_KX_GROUPS
+                .iter()
+                .copied()
+                .find(|g| u16::from(g.name()) == *code)
+        })
+        .collect()
+}
+
+/// The aws-lc-rs provider with [`key_exchange_groups`] in place of the groups
+/// rustls would pick from its own features.
+///
+/// Everything else (cipher suites, signature verification, randomness) is
+/// aws-lc-rs's default.
+pub fn provider() -> CryptoProvider {
+    CryptoProvider {
+        kx_groups: key_exchange_groups(),
+        ..aws_lc_rs::default_provider()
+    }
+}
 
 /// A configured TLS client, reused across connections.
 ///
@@ -79,7 +129,14 @@ impl Tls {
     }
 
     fn from_roots(roots: RootCertStore) -> Self {
-        let config = ClientConfig::builder()
+        // `builder_with_provider` rather than `builder`, which would take the
+        // process-wide default: whatever another crate installed first, or a
+        // panic if this build has both aws-lc-rs and ring compiled in.
+        let config = ClientConfig::builder_with_provider(Arc::new(provider()))
+            // TLS 1.3 and 1.2. The hybrid exists only in 1.3, so a 1.2 peer
+            // gets X25519 or P-256.
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs's default suites cover TLS 1.3 and 1.2")
             .with_root_certificates(roots)
             .with_no_client_auth();
         Self {
@@ -186,5 +243,23 @@ mod tests {
             Err(_) => return,
         };
         assert!(tls.wrap("example.com:443", socket).is_err());
+    }
+
+    /// Every codepoint on the pinned list becomes exactly one aws-lc-rs group,
+    /// in order. Without this a codepoint aws-lc-rs dropped would shorten the
+    /// list silently.
+    #[test]
+    fn every_pinned_codepoint_is_one_aws_lc_rs_group() {
+        use rustls::NamedGroup;
+        let names: Vec<NamedGroup> = key_exchange_groups().iter().map(|g| g.name()).collect();
+        assert_eq!(
+            names,
+            [
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::X25519,
+                NamedGroup::secp256r1
+            ]
+        );
+        assert_eq!(provider().kx_groups.len(), crate::KEY_EXCHANGE_GROUPS.len());
     }
 }
