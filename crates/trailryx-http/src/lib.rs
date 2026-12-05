@@ -49,6 +49,23 @@ use std::time::Duration;
 #[cfg(feature = "tls")]
 pub mod tls;
 
+/// The key exchange groups every TLS endpoint in this workspace offers, most
+/// preferred first, as their IANA "TLS Supported Groups" codepoints.
+///
+/// X25519MLKEM768 (`0x11EC`) is the hybrid of draft-ietf-tls-ecdhe-mlkem: a
+/// session key that stays secret as long as either half does, so traffic recorded
+/// today is not readable by whoever later breaks X25519. X25519 (`0x001D`) and
+/// P-256 (`0x0017`) follow so that a peer with no post-quantum support still
+/// connects.
+///
+/// Codepoints rather than rustls's own group values, and outside the `tls`
+/// feature, so that the federation transport can import the one list without
+/// switching this crate's TLS on in every workspace build (invariant 16 for the
+/// value, without feature unification as the price). `tls::provider` and the
+/// federation transport each turn these into aws-lc-rs groups, and each has a
+/// test that every codepoint here becomes exactly one.
+pub const KEY_EXCHANGE_GROUPS: [u16; 3] = [0x11EC, 0x001D, 0x0017];
+
 /// The header section's ceiling, counted while reading rather than after.
 const MAX_HEADERS: usize = 16 * 1024;
 
