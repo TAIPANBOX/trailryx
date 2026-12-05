@@ -4227,6 +4227,7 @@ dependencies = [
  "trailryx-contracts",
  "trailryx-crypto",
  "trailryx-federation",
+ "trailryx-http",
  "trailryx-journal",
  "trailryx-record",
  "trailryx-store",

@@ -7,7 +7,7 @@
 ![Stage](https://img.shields.io/badge/stage-13%20of%2013-blue.svg)
 ![Core](https://img.shields.io/badge/core-frozen-success.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B%2C%20SQL%20facade%201.89%2B-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1440-success.svg)
+![Tests](https://img.shields.io/badge/tests-1446-success.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Dependencies](https://img.shields.io/badge/deps-0%20in%20the%20verifier-success.svg)
 ![Unsafe](https://img.shields.io/badge/unsafe-forbidden-success.svg)
@@ -328,11 +328,11 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-verify` | the offline verifier, including its own ECDSA and an RFC 3161 token reader, and the P-256 the ingest door checks agent tokens with. Depends on nothing | 55 |
 | `trailryx-projection` | Thrift, a Parquet writer with real lists, and columnar projections | 19 |
 | `trailryx-sign` | what gets signed, and what a witness attests to | 4 |
-| `trailryx-http` | the workspace's one HTTP/1.1 client. No TLS, no redirects, no reuse | 14 |
+| `trailryx-http` | the workspace's one HTTP/1.1 client. TLS behind a feature, offering the post-quantum hybrid first; no redirects, no reuse | 14 |
 | `trailryx-s3` | SigV4, S3 and Google Cloud Storage over that client. No cloud SDK | 44 |
 | `trailryx-azure` | Azure Blob Storage: Shared Key signing, and the four operations | 25 |
 | `trailryx-federation` | composing an answer across environments, refusing to call it complete when it is not, and verifying a peer's chain before adopting its records | 18 |
-| `trailryx-federation-grpc` | that composition over the wire: gRPC with mutual TLS, and a peer named by its certificate rather than by what it sent | 28 |
+| `trailryx-federation-grpc` | that composition over the wire: gRPC with mutual TLS, and a peer named by its certificate rather than by what it sent | 34 |
 | `trailryx-fuzz` | every hand-written parser, fed bytes it did not expect, from a seed | 5 |
 | `trailryx-publish` | atomic publication of a sealed segment, and the fault model for it | 11 |
 | `trailryx-crypto-aws` | the validated cipher, the hybrid X25519 + ML-KEM-768 exchange, and the two custodians that wrap a payload key with it: one that keeps its keys in memory and one that keeps them on a disk an operator holds the root key for. The one adapter with a dependency | 50 |
@@ -420,6 +420,32 @@ AWS-LC, performs the hybrid key exchange this format has carried an identifier f
 since day one, and carries the TLS answer with it because `rustls` uses the same
 backend. One dependency, three open questions, in an adapter crate that the core builds
 and tests without.
+
+### TLS prefers the post-quantum hybrid, and the order is written in code
+
+Both TLS endpoints here, the outbound HTTP client (`--features tls`) and the
+federation transport on both of its ends, offer the same key exchange groups in the
+same order: **X25519MLKEM768, then X25519, then P-256**. The hybrid comes first because
+traffic recorded today can be decrypted whenever its recorder gets the means, which is
+the same argument that made the payload KEM hybrid. The two classical groups follow,
+so a peer with no post-quantum support still connects.
+
+The order used to be left to rustls, which puts the hybrid first only when its
+`prefer-post-quantum` feature is on. Nothing in this workspace turned it on, so the
+client offered X25519 first and, since a TLS 1.3 server takes the first group on the
+client's list that it supports, never negotiated the hybrid even with a server that
+had it. The list now lives in one place, `trailryx_http::KEY_EXCHANGE_GROUPS`, and
+the federation transport imports it. tonic builds its TLS from the process-wide rustls
+provider, so the federation transport installs this one as that default, and
+`serve` and `GrpcPeer::connect` refuse to run if something else in the process
+installed a different provider first.
+
+What holds it: handshake tests against a real rustls peer on loopback, one per
+endpoint, each checking that a peer offering the hybrid gets it and that a peer
+offering only X25519 still connects over X25519. What they do not cover: a TLS 1.2
+peer gets a classical group, because the hybrid exists only in TLS 1.3, and a client
+that puts X25519 ahead of the hybrid on its own list gets X25519 from our server,
+because the server follows the client's order. P-384 is no longer offered.
 
 ### The KEM, and what it was until 7 August 2026
 
@@ -754,7 +780,7 @@ not repeated here: a number written twice is a number that will disagree with it
 ## Try it
 
 ```bash
-cargo test                                    # 1440 tests
+cargo test                                    # 1446 tests
 cargo run --bin trailryx-sim-run -- --help
 ```
 

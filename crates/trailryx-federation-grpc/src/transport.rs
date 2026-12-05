@@ -129,7 +129,8 @@ pub struct ClientIdentity {
     pub server_ca_pem: String,
 }
 
-/// Choose the cryptographic provider for this process, explicitly.
+/// Choose the cryptographic provider for this process, explicitly, and refuse to
+/// run on any other.
 ///
 /// # Why this exists, since it looks like something rustls should handle
 ///
@@ -141,18 +142,74 @@ pub struct ClientIdentity {
 /// rather than silently picking one. That panic is the correct behaviour and it
 /// is the reason this function is not optional.
 ///
-/// Calling it is idempotent and the first caller in the process wins. **That
-/// last part is a real limitation and not a tidy one:** if something else
-/// installs `ring` before any federation traffic starts, this call is a no-op
-/// and the transport runs on `ring` rather than on the FIPS-validated AWS-LC the
-/// estate standardised on. Nothing here can detect that after the fact, so a
-/// deployment that cares should call this before it starts anything else.
-///
 /// Found by running the workspace suite rather than this crate's own, 2026-08-04:
 /// alone, the crate has one provider and every test passes.
-pub fn use_aws_lc_rs() {
-    // `Err` means somebody got here first, which the doc comment above is about.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+///
+/// # Which provider, and the groups it offers
+///
+/// The provider installed is aws-lc-rs with its key exchange groups pinned to
+/// `trailryx_http::KEY_EXCHANGE_GROUPS`: X25519MLKEM768, X25519, P-256, in that
+/// order, the same list the HTTP client offers. tonic builds its rustls configurations from the process default and
+/// offers no other way in, so the default is where the pin has to go. Until
+/// 2026-12-05 this installed `aws_lc_rs::default_provider()`, whose order
+/// depends on rustls's `prefer-post-quantum` feature, which nothing here turns
+/// on: the client offered X25519 first and never negotiated the hybrid with a
+/// server that supported it (`hybrid_key_exchange` in `tests/it`).
+///
+/// # The first caller wins, and a different winner is refused
+///
+/// Installing a default is first-come. If something else in the process installs
+/// a provider before any federation traffic starts, the install here is a no-op.
+/// Until 2026-12-05 that meant the transport ran on whatever had been installed,
+/// `ring` included, and nothing could tell afterwards. Now the installed default
+/// is compared with the pinned one, and a default whose key exchange groups are
+/// not exactly the pinned list, in order, is an error: `serve` and
+/// `GrpcPeer::connect` return it rather than open a connection. What is compared
+/// is the group list, not the cipher suites or the signature algorithms; `ring`
+/// has no ML-KEM, so a `ring` provider cannot pass it.
+pub fn use_aws_lc_rs() -> Result<(), TransportError> {
+    // `Err` means somebody got here first, which the check below is about.
+    let _ = pinned_provider().install_default();
+    let installed = rustls::crypto::CryptoProvider::get_default()
+        .map(|p| {
+            p.kx_groups
+                .iter()
+                .map(|g| u16::from(g.name()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if installed == trailryx_http::KEY_EXCHANGE_GROUPS {
+        Ok(())
+    } else {
+        Err(TransportError::Local(format!(
+            "another TLS provider was installed in this process first, offering the \
+             groups {installed:04x?} where the federation transport requires {:04x?} \
+             (X25519MLKEM768, X25519, P-256); call use_aws_lc_rs before anything else \
+             starts",
+            trailryx_http::KEY_EXCHANGE_GROUPS
+        )))
+    }
+}
+
+/// aws-lc-rs with its key exchange groups replaced by
+/// `trailryx_http::KEY_EXCHANGE_GROUPS`, in that order. A codepoint aws-lc-rs
+/// does not implement is dropped, and then `use_aws_lc_rs` refuses, because the
+/// installed list no longer equals the pinned one.
+fn pinned_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs;
+    let kx_groups = trailryx_http::KEY_EXCHANGE_GROUPS
+        .iter()
+        .filter_map(|code| {
+            aws_lc_rs::ALL_KX_GROUPS
+                .iter()
+                .copied()
+                .find(|g| u16::from(g.name()) == *code)
+        })
+        .collect();
+    rustls::crypto::CryptoProvider {
+        kx_groups,
+        ..aws_lc_rs::default_provider()
+    }
 }
 
 fn incompleteness_to_wire(r: Incompleteness) -> pb::PartialReason {
@@ -306,7 +363,7 @@ pub fn serve(
         body: Some(pb::query_chunk::Body::Trailer(trailer_for(&proof))),
     });
 
-    use_aws_lc_rs();
+    use_aws_lc_rs()?;
     let tls = ServerTlsConfig::new()
         .identity(Identity::from_pem(&identity.cert_pem, &identity.key_pem))
         // What makes this mutual. Without it the registry would guard the
@@ -366,7 +423,7 @@ impl GrpcPeer {
         identity: ClientIdentity,
         timeout: Duration,
     ) -> Result<Self, TransportError> {
-        use_aws_lc_rs();
+        use_aws_lc_rs()?;
         let tls = ClientTlsConfig::new()
             .domain_name(expected_name.to_owned())
             .ca_certificate(Certificate::from_pem(&identity.server_ca_pem))
@@ -491,4 +548,67 @@ pub fn fan_out(
         }
     }
     (compose(registry, answers), failures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A process whose default provider is not the pinned one is refused, by
+    /// `use_aws_lc_rs` and by both doors that call it, before any socket opens.
+    ///
+    /// Here and not in `tests/it`, because installing a provider is
+    /// once-per-process: this poisons the process it runs in, and the unit-test
+    /// binary is the one whose other tests (the codec's) open no TLS at all.
+    /// Every pinned codepoint becomes exactly one aws-lc-rs group, in order.
+    #[test]
+    fn the_pinned_provider_holds_every_pinned_group_in_order() {
+        let codes: Vec<u16> = pinned_provider()
+            .kx_groups
+            .iter()
+            .map(|g| u16::from(g.name()))
+            .collect();
+        assert_eq!(codes, trailryx_http::KEY_EXCHANGE_GROUPS);
+    }
+
+    #[test]
+    fn a_provider_installed_first_with_other_groups_is_refused_rather_than_used() {
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
+            .expect("nothing else in this binary installs a provider");
+
+        let refused = use_aws_lc_rs().expect_err("a provider without the pinned groups");
+        let TransportError::Local(why) = refused else {
+            panic!("refused as {refused:?}, which is not a local fault");
+        };
+        assert!(
+            why.contains("11ec") && why.contains("X25519MLKEM768"),
+            "the refusal does not say what was required: {why}"
+        );
+
+        // Neither door opens on it. The key material is never reached, so it
+        // need not be valid.
+        let served = serve(
+            "127.0.0.1:0".parse().expect("an address"),
+            Vec::new(),
+            ServedProof::Full,
+            ServerIdentity {
+                cert_pem: String::new(),
+                key_pem: String::new(),
+                client_ca_pem: String::new(),
+            },
+        );
+        assert!(matches!(served, Err(TransportError::Local(_))));
+        let asked = GrpcPeer::connect(
+            "peer.example",
+            "127.0.0.1:9".parse().expect("an address"),
+            ClientIdentity {
+                cert_pem: String::new(),
+                key_pem: String::new(),
+                server_ca_pem: String::new(),
+            },
+            Duration::from_secs(1),
+        );
+        assert!(matches!(asked, Err(TransportError::Local(_))));
+    }
 }
