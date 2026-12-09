@@ -298,12 +298,20 @@ open("Cargo.lock", "w").write(t)')" \
 
 run_case "audit: zstd moved out of the range its ignore was argued for" fail \
 	'./scripts/audit.sh' \
-	"$(py 'edit("Cargo.lock", "name = \"zstd\"\nversion = \"0.13.3\"", "name = \"zstd\"\nversion = \"0.14.3\"")')" \
+	"$(py 'import re
+s = open("Cargo.lock").read()
+t = re.sub("(name = \"zstd\"\\nversion = \")[^\"]+", "\\g<1>0.14.3", s, count=1)
+assert t != s, "no zstd block in Cargo.lock"
+open("Cargo.lock", "w").write(t)')" \
 	"outside the range"
 
 run_case "audit: zstd-safe moved out of the range its ignore was argued for" fail \
 	'./scripts/audit.sh' \
-	"$(py 'edit("Cargo.lock", "name = \"zstd-safe\"\nversion = \"7.2.1\"", "name = \"zstd-safe\"\nversion = \"8.2.0\"")')" \
+	"$(py 'import re
+s = open("Cargo.lock").read()
+t = re.sub("(name = \"zstd-safe\"\\nversion = \")[^\"]+", "\\g<1>8.2.0", s, count=1)
+assert t != s, "no zstd-safe block in Cargo.lock"
+open("Cargo.lock", "w").write(t)')" \
 	"outside the range"
 
 # A crate that starts to depend on zstd is a caller the reason was never argued
