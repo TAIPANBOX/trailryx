@@ -21,7 +21,9 @@
 //! those two is the entire trust model.
 
 use crate::otlp::{Dropped, Limits, decode_trace_request};
-use crate::semconv::{MAPPER_VERSION, MapperConfig, Rejection, Report, TraceAgents, map_span};
+use crate::semconv::{
+    MAPPER_VERSION, MapperConfig, OTLP_ANOMALY_RUN, Rejection, Report, TraceAgents, map_span,
+};
 use std::collections::VecDeque;
 use trailryx_contracts::contracts::{
     AdapterResult, Delivery, Ordering, Source, SourceDescriptor, Trust,
@@ -166,6 +168,7 @@ impl OtlpSource {
                         Ok(ingest) => {
                             self.next_cursor += 1;
                             self.report.mapped = self.report.mapped.saturating_add(1);
+                            self.report.note_session(span);
                             // Both clocks are known here and nowhere else, so
                             // this is where disagreement gets noticed. The
                             // record is kept either way: an event with a bad
@@ -283,6 +286,7 @@ impl OtlpSource {
     fn anomaly_total(&self) -> u64 {
         u64::from(self.report.lost())
             + u64::from(self.report.excessive_skew)
+            + u64::from(self.report.unusable_session)
             + u64::from(self.wire.malformed_batches)
             + u64::from(self.dropped.spans)
             + u64::from(self.dropped.attributes)
@@ -307,7 +311,7 @@ impl OtlpSource {
         let since = total - self.anomalies_reported;
         self.anomalies_reported = total;
 
-        let run_id = RunId::parse(format!("otlp-anomalies-{}", self.anomalies_reported)).ok()?;
+        let run_id = RunId::parse(format!("{OTLP_ANOMALY_RUN}{}", self.anomalies_reported)).ok()?;
         let agent_id =
             AgentId::parse_strict(format!("agent://{}/trailryx.otlp", self.cfg.trust_domain()))
                 .ok()?;
@@ -319,6 +323,7 @@ impl OtlpSource {
              no_agent\t{}\n\
              not_the_caller\t{}\n\
              excessive_clock_skew\t{}\n\
+             unusable_session_id\t{}\n\
              malformed_batches\t{}\n\
              dropped_spans\t{}\n\
              dropped_attributes\t{}\n\
@@ -333,6 +338,7 @@ impl OtlpSource {
             self.report.no_agent,
             self.report.not_the_caller,
             self.report.excessive_skew,
+            self.report.unusable_session,
             self.wire.malformed_batches,
             self.dropped.spans,
             self.dropped.attributes,

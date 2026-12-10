@@ -1388,6 +1388,21 @@ neither. Nothing is repaired on the way: a model name that does not fit its
 field leaves the field empty rather than being lowercased into a different
 model.
 
+Which agent and which run. An agent is named by `gen_ai.agent.id`, then
+`gen_ai.agent.name`, then the resource's `service.name`, placed under the trust
+domain the operator configured. A value that is already an `agent://` URI in that
+domain is taken whole, so `agents/billing` and `agent://<domain>/agents/billing` are
+one agent; a URI in another domain, or any value that would nest a second scheme,
+names no agent and stays in the payload. The run is the span's `session.id` when it
+carries a usable one, which is what Amazon Bedrock AgentCore Runtime stamps on
+every span, so separate sessions are separate runs even when an SDK reuses one
+trace id across them; otherwise it is the trace id. A placeholder such as `none`, a
+value that is not a run token, or two different values keep the trace id as the
+run, and the anomaly record counts them as `unusable_session_id`. `trailryx-node`
+keeps the metadata plane only, so whatever the payload plane would hold (prompts,
+completions, tool arguments, a refused agent value) is declined and counted there;
+see [What this process does not do](#what-this-process-does-not-do-and-why-each-one-is-absent-rather-than-stubbed).
+
 And the honest half. A span records that a call happened. It does not record
 the grounds on which it was allowed to happen: there is no OTLP attribute for a
 policy version, a budget state or a memory reference, so those stay empty. That

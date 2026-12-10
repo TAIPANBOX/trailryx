@@ -75,6 +75,7 @@ pub use otlp::{Limits, Span, TraceRequest, Value, decode_trace_request};
 pub use otlpjson::{Decoded, ShapeReport, decode_traces_data};
 pub use protobuf::{Reader, Stats, WireError};
 pub use semconv::{
-    MAPPER_VERSION, MapperConfig, Rejection, Report, TRACE_AGENTS_REMEMBERED, TraceAgents, map_span,
+    MAPPER_VERSION, MapperConfig, Rejection, Report, Session, TRACE_AGENTS_REMEMBERED, TraceAgents,
+    map_span, session_of,
 };
 pub use source::{OtlpSource, WireReport};

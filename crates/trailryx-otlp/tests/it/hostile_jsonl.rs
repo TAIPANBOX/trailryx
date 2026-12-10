@@ -336,6 +336,7 @@ fn every_counter_is_either_a_loss_or_declared_not_one() {
         // `invalid_utf8` is below.
         ("not_the_caller", |c| c.mapping.not_the_caller += 1),
         ("excessive_clock_skew", |c| c.mapping.excessive_skew += 1),
+        ("unusable_session_id", |c| c.mapping.unusable_session += 1),
         ("malformed_lines", |c| c.lines.malformed_lines += 1),
         ("oversize_lines", |c| c.lines.oversize_lines += 1),
         ("too_deep", |c| c.lines.too_deep += 1),

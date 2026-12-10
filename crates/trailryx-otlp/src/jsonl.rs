@@ -47,7 +47,7 @@
 
 use crate::otlp::{Dropped, Limits as OtlpLimits};
 use crate::otlpjson::{ShapeReport, decode_traces_data};
-use crate::semconv::{MAPPER_VERSION, MapperConfig, Report, TraceAgents, map_span};
+use crate::semconv::{JSONL_ANOMALY_RUN, MAPPER_VERSION, MapperConfig, Report, TraceAgents, map_span};
 use std::collections::VecDeque;
 use std::fmt;
 use trailryx_contracts::contracts::{
@@ -224,9 +224,9 @@ pub struct Counters {
 }
 
 impl Counters {
-    /// How many counters there are. Seven from the mapper, thirteen from the
+    /// How many counters there are. Eight from the mapper, thirteen from the
     /// framing, five from the bounds, thirteen from the shape.
-    pub const COUNT: usize = 7 + 13 + 5 + 13;
+    pub const COUNT: usize = 8 + 13 + 5 + 13;
 
     /// Every counter, named and classified.
     ///
@@ -254,6 +254,7 @@ impl Counters {
             no_agent,
             not_the_caller,
             excessive_skew,
+            unusable_session,
         } = self.mapping;
         let LineReport {
             malformed_lines,
@@ -309,6 +310,9 @@ impl Counters {
             // Not a lost record: the record is written with both times. It is
             // still a loss of the one thing an audit trail is ordered by.
             counter("excessive_clock_skew", excessive_skew, Loss),
+            // Not a lost record either: it is written under its trace id. It is
+            // the loss of the grouping the emitter asked for by naming a session.
+            counter("unusable_session_id", unusable_session, Loss),
             // The total, and then the subclasses that explain it. Only the total
             // is a loss, or every refused line would be counted twice.
             counter("malformed_lines", malformed_lines, Loss),
@@ -666,6 +670,7 @@ impl JsonlSource {
                         Ok(ingest) => {
                             self.next_cursor = self.next_cursor.saturating_add(1);
                             bump_small(&mut self.counters.mapping.mapped);
+                            self.counters.mapping.note_session(span);
                             // Both clocks are known here and nowhere else, so
                             // this is where a disagreement can be noticed at all.
                             // The record is kept either way: an event with a bad
@@ -895,7 +900,7 @@ impl JsonlSource {
         // `OtlpSource` assigns the watermark and then `?`s on construction, so a
         // trust domain that is too long once the anomaly agent's longer path is
         // appended discards the whole report and reports it as nothing to report.
-        let run_id = RunId::parse(format!("jsonl-anomalies-{total}")).ok()?;
+        let run_id = RunId::parse(format!("{JSONL_ANOMALY_RUN}{total}")).ok()?;
         // The trust domain comes from configuration and never from the wire, so
         // this identifier cannot be influenced by a line.
         let agent_id = AgentId::parse_strict(format!(
