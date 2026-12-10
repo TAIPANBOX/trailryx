@@ -168,6 +168,12 @@ Feature: One agent has one id, and one session is one run
     Then the lent records are counted as split_session_run
     # bound: a_lent_session_contradicted_by_a_later_one_is_counted
 
+  Scenario: A span whose own session was refused is not lent the trace's
+    Given a trace naming one session and a span in it whose session.id is a placeholder
+    When they are mapped
+    Then that span keeps the bare trace and is counted as unusable, not as split
+    # bound: a_refused_session_is_not_lent_the_one_its_trace_names
+
   Scenario: A session is not lent to another service in the same trace
     Given a trace whose session is named by one service and a span from another service
     When they are mapped

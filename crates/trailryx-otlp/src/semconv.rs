@@ -209,7 +209,10 @@ impl fmt::Display for Rejection {
             Self::NoRunId => write!(f, "no trace id"),
             Self::NoAgent => write!(f, "no usable agent identifier"),
             Self::NotTheCaller => write!(f, "names an agent other than the caller"),
-            Self::Grouping => write!(f, "a framework's grouping span, with no decision of its own"),
+            Self::Grouping => write!(
+                f,
+                "a framework's grouping span, with no decision of its own"
+            ),
         }
     }
 }
@@ -934,17 +937,15 @@ impl TraceSessions {
         revealed
     }
 
-    /// The qualifier to lend `span`: the one session its scope names, when the
-    /// span carries no `session.id` of its own.
+    /// The qualifier of the one session `span`'s scope names, if it names one.
+    /// [`map_span`] alone decides whether to use it, and uses it only for a span
+    /// with no `session.id` at all, so the rule lives in one place.
     pub fn session_for(
         &self,
         resource: &[Attr],
         span: &Span,
         caller: Option<&AgentId>,
     ) -> Option<&str> {
-        if session_of(span) != Session::Absent {
-            return None;
-        }
         match &self.scopes.get(&scope_key(resource, span, caller)?)?.named {
             Some(Named::One(qualifier)) => Some(qualifier),
             _ => None,

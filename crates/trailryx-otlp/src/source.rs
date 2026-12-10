@@ -179,11 +179,9 @@ impl OtlpSource {
                             self.next_cursor += 1;
                             self.report.mapped = self.report.mapped.saturating_add(1);
                             self.report.note_session(span);
-                            let split = self.trace_sessions.mapped(
-                                &resource_spans.resource,
-                                span,
-                                caller,
-                            );
+                            let split =
+                                self.trace_sessions
+                                    .mapped(&resource_spans.resource, span, caller);
                             self.report.note_split(split);
                             // Both clocks are known here and nowhere else, so
                             // this is where disagreement gets noticed. The

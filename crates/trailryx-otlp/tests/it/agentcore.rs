@@ -816,6 +816,33 @@ fn a_lent_session_contradicted_by_a_later_one_is_counted() {
 }
 
 #[test]
+fn a_refused_session_is_not_lent_the_one_its_trace_names() {
+    // A span whose own session.id was refused kept the bare trace and was
+    // counted as unusable; lending it the trace's session would hide that the
+    // emitter wrote something unreadable, so it is not lent.
+    let mut spans = the_run_shape(SESSIONS[0]);
+    spans.push(
+        SpanBuilder::new("chat")
+            .trace_id(SHARED_TRACE.to_vec())
+            .span_id(vec![0x77; 8])
+            .str_attr("gen_ai.operation.name", "chat")
+            .str_attr("gen_ai.agent.id", AGENT_URI)
+            .str_attr("session.id", "none"),
+    );
+    let mut src = source();
+    src.accept(
+        &request(&strands_resource(), "strands.telemetry.tracer", &spans),
+        NOW,
+    );
+    let items = src.poll(100).unwrap();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[3].meta.run_id.as_str(), SHARED_TRACE_HEX);
+    let text = anomaly_text(&mut src);
+    assert!(text.contains("unusable_session_id\t1"), "{text}");
+    assert!(text.contains("split_session_run\t0"), "{text}");
+}
+
+#[test]
 fn a_session_is_not_lent_to_another_service_in_the_same_trace() {
     // A trace id crosses services in traceparent; a session named by one
     // service is not lent to another's spans, and no split is counted for a
@@ -878,7 +905,10 @@ fn the_jsonl_door_lends_and_counts_the_session_the_same_way() {
         items[0].meta.run_id.as_str(),
         run_of(SHARED_TRACE_HEX, SESSIONS[0])
     );
-    assert!(src.has_unreported_anomaly(), "the contradicted loan was not counted");
+    assert!(
+        src.has_unreported_anomaly(),
+        "the contradicted loan was not counted"
+    );
     let note = src.anomaly_event(NOW).expect("an anomaly record");
     let text = diagnostic(&note);
     assert!(text.contains("split_session_run\t1"), "{text}");
