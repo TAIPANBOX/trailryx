@@ -337,6 +337,8 @@ fn every_counter_is_either_a_loss_or_declared_not_one() {
         ("not_the_caller", |c| c.mapping.not_the_caller += 1),
         ("excessive_clock_skew", |c| c.mapping.excessive_skew += 1),
         ("unusable_session_id", |c| c.mapping.unusable_session += 1),
+        ("split_session_run", |c| c.mapping.split_session += 1),
+        ("grouping_spans", |c| c.mapping.grouping += 1),
         ("malformed_lines", |c| c.lines.malformed_lines += 1),
         ("oversize_lines", |c| c.lines.oversize_lines += 1),
         ("too_deep", |c| c.lines.too_deep += 1),
@@ -441,7 +443,7 @@ fn an_anomaly_never_moves_the_resume_point() {
     // The version the *records* were mapped under is in the breakdown, where it
     // is a fact about them rather than a claim about this one.
     let detail = diagnostic(&event);
-    assert!(detail.contains("mapper_version\t4"), "{detail}");
+    assert!(detail.contains("mapper_version\t5"), "{detail}");
     assert!(detail.contains("mode\treplay"), "{detail}");
     assert!(detail.contains("unknown_operation\t1"), "{detail}");
     assert!(detail.contains("anomalies_since_last\t1"), "{detail}");

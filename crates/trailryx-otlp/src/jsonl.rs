@@ -47,7 +47,7 @@
 
 use crate::otlp::{Dropped, Limits as OtlpLimits};
 use crate::otlpjson::{ShapeReport, decode_traces_data};
-use crate::semconv::{MAPPER_VERSION, MapperConfig, Report, TraceAgents, map_span};
+use crate::semconv::{MAPPER_VERSION, MapperConfig, Report, TraceAgents, TraceSessions, map_span};
 use std::collections::VecDeque;
 use std::fmt;
 use trailryx_contracts::contracts::{
@@ -226,7 +226,7 @@ pub struct Counters {
 impl Counters {
     /// How many counters there are. Eight from the mapper, thirteen from the
     /// framing, five from the bounds, thirteen from the shape.
-    pub const COUNT: usize = 8 + 13 + 5 + 13;
+    pub const COUNT: usize = 10 + 13 + 5 + 13;
 
     /// Every counter, named and classified.
     ///
@@ -255,6 +255,8 @@ impl Counters {
             not_the_caller,
             excessive_skew,
             unusable_session,
+            split_session,
+            grouping,
         } = self.mapping;
         let LineReport {
             malformed_lines,
@@ -313,6 +315,12 @@ impl Counters {
             // Not a lost record either: it is written under its trace id. It is
             // the loss of the grouping the emitter asked for by naming a session.
             counter("unusable_session_id", unusable_session, Loss),
+            // Not lost records: each is written, under a run other than the one
+            // its session's other spans are in. The grouping is what was lost.
+            counter("split_session_run", split_session, Loss),
+            // A framework's grouping span: it decides nothing and the spans it
+            // groups are recorded, so it is accounted for and is not a loss.
+            counter("grouping_spans", grouping, Diagnostic),
             // The total, and then the subclasses that explain it. Only the total
             // is a loss, or every refused line would be counted twice.
             counter("malformed_lines", malformed_lines, Loss),
@@ -445,6 +453,8 @@ pub struct JsonlSource {
     stalled: bool,
     /// The agent each recent trace names, for its spans that name none (#80).
     trace_agents: TraceAgents,
+    /// The session each recent trace names, for its spans that carry none.
+    trace_sessions: TraceSessions,
 }
 
 impl JsonlSource {
@@ -488,6 +498,7 @@ impl JsonlSource {
             stream_refused: false,
             stalled: false,
             trace_agents: TraceAgents::new(),
+            trace_sessions: TraceSessions::new(),
         }
     }
 
@@ -646,6 +657,10 @@ impl JsonlSource {
                 for span in &scope.spans {
                     self.trace_agents
                         .learn(&self.cfg, &resource_spans.resource, span, None);
+                    let split = self
+                        .trace_sessions
+                        .learn(&resource_spans.resource, span, None);
+                    self.counters.mapping.note_split(split);
                 }
             }
         }
@@ -665,12 +680,18 @@ impl JsonlSource {
                         span,
                         self.trace_agents
                             .agent_for(&resource_spans.resource, span, None),
+                        self.trace_sessions
+                            .session_for(&resource_spans.resource, span, None),
                         cursor,
                     ) {
                         Ok(ingest) => {
                             self.next_cursor = self.next_cursor.saturating_add(1);
                             bump_small(&mut self.counters.mapping.mapped);
                             self.counters.mapping.note_session(span);
+                            let split =
+                                self.trace_sessions
+                                    .mapped(&resource_spans.resource, span, None);
+                            self.counters.mapping.note_split(split);
                             // Both clocks are known here and nowhere else, so
                             // this is where a disagreement can be noticed at all.
                             // The record is kept either way: an event with a bad

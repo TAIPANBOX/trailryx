@@ -675,3 +675,341 @@ fn the_jsonl_door_reads_the_agent_and_the_session_the_same_way() {
         "the placeholder was not counted"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The review's four follow-ups (mapper version 5)
+// ---------------------------------------------------------------------------
+
+/// One Strands session in which only the root carries `session.id`, as when the
+/// model and tool spans come from a library outside the runtime's baggage.
+fn partly_sessioned(trace: [u8; 16], first_span: u8, session: &str) -> Vec<SpanBuilder> {
+    let mut spans = strands_session(trace, first_span, &[("gen_ai.agent.id", AGENT_URI)]);
+    let root = spans.pop().expect("the root is last");
+    spans.push(root.str_attr("session.id", session));
+    spans
+}
+
+fn anomaly_text(src: &mut OtlpSource) -> String {
+    src.anomaly_event(NOW)
+        .map(|note| diagnostic(&note))
+        .unwrap_or_default()
+}
+
+#[test]
+fn spans_without_a_session_take_the_one_session_their_trace_names() {
+    // The root names the session and its model and tool spans do not. All
+    // three are one run, the session's, and nothing is reported, because
+    // nothing was lost.
+    let mut src = source();
+    src.accept(
+        &request(
+            &strands_resource(),
+            "strands.telemetry.tracer",
+            &partly_sessioned(SHARED_TRACE, 0x10, SESSIONS[0]),
+        ),
+        NOW,
+    );
+    let items = src.poll(100).unwrap();
+    assert_eq!(items.len(), 3);
+    let expected = run_of(SHARED_TRACE_HEX, SESSIONS[0]);
+    for item in &items {
+        assert_eq!(
+            item.meta.run_id.as_str(),
+            expected,
+            "{:?} split off its session's run",
+            item.meta.event_type
+        );
+    }
+    assert!(
+        !src.has_unreported_anomaly(),
+        "a lent session is not an anomaly: {}",
+        anomaly_text(&mut src)
+    );
+}
+
+#[test]
+fn a_session_named_only_in_a_later_batch_is_counted_as_a_split() {
+    // The children end first and are exported before their root, so they are
+    // mapped before anything has named the session: they keep the bare trace.
+    // That split cannot be undone in records already written, so it is counted
+    // the moment the session appears.
+    let spans = partly_sessioned(SHARED_TRACE, 0x10, SESSIONS[0]);
+    let mut src = source();
+    src.accept(
+        &request(&strands_resource(), "strands.telemetry.tracer", &spans[..2]),
+        NOW,
+    );
+    src.accept(
+        &request(&strands_resource(), "strands.telemetry.tracer", &spans[2..]),
+        NOW,
+    );
+    let items = src.poll(100).unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0].meta.run_id.as_str(), SHARED_TRACE_HEX);
+    assert_eq!(items[1].meta.run_id.as_str(), SHARED_TRACE_HEX);
+    assert_eq!(
+        items[2].meta.run_id.as_str(),
+        run_of(SHARED_TRACE_HEX, SESSIONS[0])
+    );
+    assert!(src.has_unreported_anomaly(), "the split was not counted");
+    let text = anomaly_text(&mut src);
+    assert!(text.contains("split_session_run\t2"), "{text}");
+}
+
+#[test]
+fn a_span_without_a_session_in_a_trace_of_several_sessions_takes_none_and_is_counted() {
+    // The run's own shape: four sessions on one trace id. A span that names no
+    // session cannot be given one of the four without a guess, so it keeps the
+    // bare trace and the split is counted.
+    let mut spans = Vec::new();
+    for (n, session) in SESSIONS.iter().enumerate() {
+        spans.extend(strands_session(
+            SHARED_TRACE,
+            0x10 + (n as u8) * 0x10,
+            &[("gen_ai.agent.id", AGENT_URI), ("session.id", session)],
+        ));
+    }
+    spans.push(
+        SpanBuilder::new("chat")
+            .trace_id(SHARED_TRACE.to_vec())
+            .span_id(vec![0x77; 8])
+            .str_attr("gen_ai.operation.name", "chat")
+            .str_attr("gen_ai.agent.id", AGENT_URI),
+    );
+    let mut src = source();
+    src.accept(
+        &request(&strands_resource(), "strands.telemetry.tracer", &spans),
+        NOW,
+    );
+    let items = src.poll(100).unwrap();
+    assert_eq!(items.len(), 13);
+    assert_eq!(items[12].meta.run_id.as_str(), SHARED_TRACE_HEX);
+    let text = anomaly_text(&mut src);
+    assert!(text.contains("split_session_run\t1"), "{text}");
+}
+
+#[test]
+fn a_lent_session_contradicted_by_a_later_one_is_counted() {
+    // A span was given the one session its trace named, and a later batch
+    // shows the trace holds a second. The record already written may be in the
+    // wrong run, and the count says so.
+    let mut src = source();
+    src.accept(
+        &request(
+            &strands_resource(),
+            "strands.telemetry.tracer",
+            &partly_sessioned(SHARED_TRACE, 0x10, SESSIONS[0]),
+        ),
+        NOW,
+    );
+    assert!(!src.has_unreported_anomaly());
+    src.accept(
+        &request(
+            &strands_resource(),
+            "strands.telemetry.tracer",
+            &the_run_shape(SESSIONS[1]),
+        ),
+        NOW,
+    );
+    let text = anomaly_text(&mut src);
+    assert!(text.contains("split_session_run\t2"), "{text}");
+}
+
+#[test]
+fn a_session_is_not_lent_to_another_service_in_the_same_trace() {
+    // A trace id crosses services in traceparent; a session named by one
+    // service is not lent to another's spans, and no split is counted for a
+    // service that never named one.
+    let mut src = source();
+    src.accept(
+        &request(
+            &strands_resource(),
+            "strands.telemetry.tracer",
+            &the_run_shape(SESSIONS[0]),
+        ),
+        NOW,
+    );
+    let other = SpanBuilder::new("chat")
+        .trace_id(SHARED_TRACE.to_vec())
+        .span_id(vec![0x77; 8])
+        .str_attr("gen_ai.operation.name", "chat");
+    src.accept(&request(&service("billing-svc"), "scope", &[other]), NOW);
+    let items = src.poll(100).unwrap();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[3].meta.run_id.as_str(), SHARED_TRACE_HEX);
+    assert!(!src.has_unreported_anomaly(), "{}", anomaly_text(&mut src));
+}
+
+#[test]
+fn the_jsonl_door_lends_and_counts_the_session_the_same_way() {
+    let span = |id: u8, session: Option<&str>| {
+        let b = jsonenc::SpanBuilder::new("chat")
+            .trace_id(SHARED_TRACE.to_vec())
+            .span_id(vec![id; 8])
+            .str_attr("gen_ai.operation.name", "chat")
+            .str_attr("gen_ai.agent.id", AGENT_URI);
+        match session {
+            Some(s) => b.str_attr("session.id", s),
+            None => b,
+        }
+    };
+    let line = |spans: &[jsonenc::SpanBuilder]| {
+        let mut l = jsonenc::request(
+            &jsonenc::service("strands-agents"),
+            "strands.telemetry.tracer",
+            "1.69.0",
+            spans,
+        );
+        l.push('\n');
+        l
+    };
+    let cfg = MapperConfig::new(TenantId::parse("acme").unwrap(), "acme.example").unwrap();
+    let mut src = JsonlSource::tail(cfg);
+    // One line: a sessionless span beside the session's own is lent it.
+    src.accept_chunk(
+        line(&[span(1, None), span(2, Some(SESSIONS[0]))]).as_bytes(),
+        NOW,
+    );
+    // The next line names a second session, which contradicts the loan.
+    src.accept_chunk(line(&[span(3, Some(SESSIONS[1]))]).as_bytes(), NOW);
+    let items = src.poll(10).unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(
+        items[0].meta.run_id.as_str(),
+        run_of(SHARED_TRACE_HEX, SESSIONS[0])
+    );
+    assert!(src.has_unreported_anomaly(), "the contradicted loan was not counted");
+    let note = src.anomaly_event(NOW).expect("an anomaly record");
+    let text = diagnostic(&note);
+    assert!(text.contains("split_session_run\t1"), "{text}");
+}
+
+#[test]
+fn dot_segments_name_no_agent() {
+    // `agents/../x` and `agents/./x` are two more spellings of somebody's id,
+    // and `..` alone is a path, not a name. None is taken; each falls through
+    // to the service, as every other non-canonical form does.
+    for odd in [
+        "agents/../agentcore-strands",
+        "agents/./agentcore-strands",
+        "./agents/agentcore-strands",
+        "agents/agentcore-strands/.",
+        "agents/agentcore-strands/..",
+        "..",
+        ".",
+        "agent://acme.example/agents/../agentcore-strands",
+        "agent://acme.example/./agents/agentcore-strands",
+        "agent://acme.example/..",
+    ] {
+        let id = agent_named(odd);
+        assert_eq!(
+            id.as_str(),
+            "agent://acme.example/fallback-svc",
+            "{odd:?} was taken as {id}"
+        );
+    }
+    // A dot inside a segment is still a character of a name.
+    assert_eq!(
+        agent_named("agents/agentcore.strands").as_str(),
+        "agent://acme.example/agents/agentcore.strands"
+    );
+    assert_eq!(
+        agent_named("agents/..x").as_str(),
+        "agent://acme.example/agents/..x"
+    );
+}
+
+/// A Strands event-loop cycle span: the parent of one cycle's model call and
+/// tool calls, carrying no model, no tool and no usage of its own.
+fn cycle_span(operation: &str) -> SpanBuilder {
+    SpanBuilder::new(operation)
+        .trace_id(SHARED_TRACE.to_vec())
+        .span_id(vec![0x11; 8])
+        .parent(vec![0x10; 8])
+        .str_attr("gen_ai.operation.name", operation)
+        .str_attr("event_loop.cycle_id", "6f1c2c3e-cycle")
+        .str_attr("gen_ai.agent.id", AGENT_URI)
+        .str_attr("session.id", SESSIONS[0])
+}
+
+#[test]
+fn a_strands_event_loop_cycle_is_a_grouping_span_and_not_a_loss() {
+    // The run wrote one cycle span per agent cycle, eight in all, and each was
+    // an unknown operation in the anomaly record. A cycle decides nothing: the
+    // model call and the tool calls inside it are spans of their own and are
+    // recorded. So it is no record and no loss, and it is still counted, apart
+    // from the losses, so the spans that came in are all accounted for.
+    for operation in ["execute_event_loop_cycle", "execute_agent_loop_cycle"] {
+        let mut spans = the_run_shape(SESSIONS[0]);
+        spans.push(cycle_span(operation));
+        let mut src = source();
+        src.accept(
+            &request(&strands_resource(), "strands.telemetry.tracer", &spans),
+            NOW,
+        );
+        let items = src.poll(100).unwrap();
+        assert_eq!(items.len(), 3, "{operation} became a record");
+        assert_eq!(
+            src.report().unknown_operation,
+            0,
+            "{operation} is still an unknown operation"
+        );
+        assert!(
+            !src.has_unreported_anomaly(),
+            "{operation} is still an anomaly: {}",
+            anomaly_text(&mut src)
+        );
+    }
+}
+
+#[test]
+fn a_grouping_span_is_counted_where_an_operator_sees_the_file_counters() {
+    let line = {
+        let mut l = jsonenc::request(
+            &jsonenc::service("strands-agents"),
+            "strands.telemetry.tracer",
+            "1.69.0",
+            &[jsonenc::SpanBuilder::new("execute_event_loop_cycle")
+                .trace_id(SHARED_TRACE.to_vec())
+                .str_attr("gen_ai.operation.name", "execute_event_loop_cycle")],
+        );
+        l.push('\n');
+        l
+    };
+    let cfg = MapperConfig::new(TenantId::parse("acme").unwrap(), "acme.example").unwrap();
+    let mut src = JsonlSource::tail(cfg);
+    src.accept_chunk(line.as_bytes(), NOW);
+    assert!(src.poll(10).unwrap().is_empty());
+    assert!(!src.has_unreported_anomaly(), "a cycle is not a loss");
+    let counted: Vec<(String, u64)> = src
+        .counters()
+        .list()
+        .iter()
+        .map(|c| (c.name.to_owned(), c.value))
+        .filter(|(_, v)| *v > 0)
+        .collect();
+    assert!(
+        counted.contains(&("grouping_spans".to_owned(), 1)),
+        "{counted:?}"
+    );
+}
+
+#[test]
+fn an_operation_nobody_defined_is_still_an_unknown_operation() {
+    // The grouping class is two names wide, not a prefix: an operation this
+    // mapper does not know is refused and counted as a loss, as before.
+    for operation in ["execute_event_loop", "execute_event_loop_cycle_v2", "cycle"] {
+        let mut src = source();
+        src.accept(
+            &request(
+                &strands_resource(),
+                "strands.telemetry.tracer",
+                &[cycle_span(operation)],
+            ),
+            NOW,
+        );
+        assert!(src.poll(10).unwrap().is_empty());
+        assert_eq!(src.report().unknown_operation, 1, "{operation}");
+        assert!(src.has_unreported_anomaly(), "{operation}");
+    }
+}

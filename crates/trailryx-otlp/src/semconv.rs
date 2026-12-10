@@ -87,7 +87,21 @@ use trailryx_record::{
 /// one run. A record stamped 3 may carry a nested agent id, and its run may hold
 /// several sessions; a record stamped 4 whose span named a session has the run
 /// `<trace id>-<session qualifier>` (see [`session_qualifier`]).
-pub const MAPPER_VERSION: MapperVersion = MapperVersion(4);
+///
+/// Version 5 closed three readings version 4 left open, all from the review of
+/// that change. A span that names no session takes the one session its trace
+/// names within the same service and caller (see [`TraceSessions`]), where
+/// version 4 left it on the bare trace, so one invocation whose model and tool
+/// spans came from a library outside the runtime's baggage was split across two
+/// runs and nothing counted it; a split that cannot be avoided is now counted as
+/// `split_session_run`. A path segment of `.` or `..` names no agent, where
+/// version 4 took `agents/../x` as a further spelling of somebody's id. And a
+/// Strands event-loop cycle span is a grouping span ([`GROUPING`]): no record and
+/// no loss, where version 4 counted each one as an unknown operation. A record
+/// stamped 4 whose span named no session may sit under the bare trace while its
+/// siblings sit under `<trace id>-<qualifier>`, and a record stamped 4 may name
+/// an agent through a dot segment.
+pub const MAPPER_VERSION: MapperVersion = MapperVersion(5);
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -180,6 +194,11 @@ pub enum Rejection {
     /// carried the batch. Never produced by [`map_span`], which does not know
     /// who is calling: [`crate::OtlpSource::accept_as`] does, and refuses here.
     NotTheCaller,
+    /// A framework's grouping span, named in [`GROUPING`]: it decides nothing,
+    /// and the model calls and tool calls it groups are spans of their own and
+    /// are recorded. Not a loss, so not in [`Report::lost`], and still counted,
+    /// so every span that arrived is accounted for.
+    Grouping,
 }
 
 impl fmt::Display for Rejection {
@@ -190,6 +209,7 @@ impl fmt::Display for Rejection {
             Self::NoRunId => write!(f, "no trace id"),
             Self::NoAgent => write!(f, "no usable agent identifier"),
             Self::NotTheCaller => write!(f, "names an agent other than the caller"),
+            Self::Grouping => write!(f, "a framework's grouping span, with no decision of its own"),
         }
     }
 }
@@ -223,6 +243,16 @@ pub struct Report {
     /// meant to tell its sessions apart and they were not, which is how four
     /// sessions sharing one trace id became one run.
     pub unusable_session: u32,
+    /// Mapped spans of one trace, service and caller that ended up under a run
+    /// other than their session's (see [`TraceSessions`]): a span that named no
+    /// session in a trace naming several, spans mapped before a later batch
+    /// named the trace's session, and spans lent a session that a later batch
+    /// contradicted. Not a loss of records: every one is written. It is the loss
+    /// of the grouping the emitter asked for, which is why it is an anomaly.
+    pub split_session: u32,
+    /// Spans that were a framework's grouping span ([`Rejection::Grouping`]).
+    /// Neither a record nor a loss.
+    pub grouping: u32,
 }
 
 impl Report {
@@ -233,8 +263,14 @@ impl Report {
             Rejection::NoRunId => &mut self.no_run_id,
             Rejection::NoAgent => &mut self.no_agent,
             Rejection::NotTheCaller => &mut self.not_the_caller,
+            Rejection::Grouping => &mut self.grouping,
         };
         *slot = slot.saturating_add(1);
+    }
+
+    /// Count spans [`TraceSessions`] found split off their session's run.
+    pub fn note_split(&mut self, spans: u32) {
+        self.split_session = self.split_session.saturating_add(spans);
     }
 
     /// Count a mapped span whose `session.id` was present and not taken.
@@ -264,6 +300,20 @@ impl Report {
 // ---------------------------------------------------------------------------
 
 const OPERATION: &str = "gen_ai.operation.name";
+
+/// Operations that group other spans and decide nothing themselves.
+///
+/// Neither is a well-known `gen_ai.operation.name` of the OpenTelemetry GenAI
+/// conventions. Strands Agents writes one per cycle of its agent loop, under the
+/// agent's `invoke_agent` span and above that cycle's `chat` and `execute_tool`
+/// spans, with a cycle id and no model, tool or token usage of its own: the
+/// Python SDK as `execute_event_loop_cycle` (measured, eight of them in one run
+/// on Amazon Bedrock AgentCore Runtime on 2026-12-10), and the Strands trace
+/// documentation as `execute_agent_loop_cycle`. Mapping either to an event type
+/// would record a decision twice or invent one, so it is refused as
+/// [`Rejection::Grouping`] and counted, not as a loss. Exact names, not a prefix:
+/// anything else this mapper does not know stays an unknown operation.
+pub const GROUPING: &[&str] = &["execute_event_loop_cycle", "execute_agent_loop_cycle"];
 
 /// Attributes whose values are content, and the class each one is.
 ///
@@ -371,12 +421,18 @@ fn error_code_for(raw: &str) -> ErrorCode {
 /// `trace_agent` is the one agent the span's trace names elsewhere, from
 /// [`TraceAgents::agent_for`], or `None`. It is used only when the span names no
 /// agent of its own, and it ranks above the resource's `service.name`.
+///
+/// `trace_session` is the qualifier of the one session the span's trace names
+/// elsewhere, from [`TraceSessions::session_for`], or `None`. It is used only
+/// when the span carries no `session.id` at all: a span whose own value was
+/// refused keeps the bare trace, and is counted as unusable.
 pub fn map_span(
     cfg: &MapperConfig,
     resource: &[Attr],
     scope_name: &str,
     span: &Span,
     trace_agent: Option<&AgentId>,
+    trace_session: Option<&str>,
     cursor: Cursor,
 ) -> Result<Ingest, Rejection> {
     let operation = span
@@ -384,6 +440,9 @@ pub fn map_span(
         .and_then(Value::as_str)
         .ok_or(Rejection::NotGenAi)?
         .to_owned();
+    if GROUPING.contains(&operation.as_str()) {
+        return Err(Rejection::Grouping);
+    }
     let event_type = event_type_for(&operation, span.has_parent()).ok_or(
         // The operation is named and we do not know it. Refusing costs one
         // record; guessing costs the credibility of every record like it.
@@ -406,11 +465,18 @@ pub fn map_span(
     // like a prompt beside `prompt_hash`, the value reaches the payload plane
     // as written and only a digest of it is metadata. An unreadable value is
     // counted by the source.
-    let run_id = match session_of(span) {
-        Session::Named(qualifier) => {
+    // A span with no session of its own takes the one its trace names, so one
+    // invocation is one run even when only some of its spans carry the session.
+    let qualifier = match session_of(span) {
+        Session::Named(qualifier) => Some(qualifier),
+        Session::Absent => trace_session.map(str::to_owned),
+        Session::Unusable => None,
+    };
+    let run_id = match qualifier {
+        Some(qualifier) => {
             RunId::parse(format!("{trace_run}-{qualifier}")).map_err(|_| Rejection::NoRunId)?
         }
-        Session::Absent | Session::Unusable => trace_run,
+        None => trace_run,
     };
 
     let agent_id = agent_from(cfg, resource, span, trace_agent, &mut consumed);
@@ -535,9 +601,10 @@ fn own_agent(cfg: &MapperConfig, span: &Span) -> Option<(&'static str, AgentId)>
 /// Strands agent that put its full id in `gen_ai.agent.id`. A URI in another
 /// domain names no agent: a span may not claim another domain (invariant 35),
 /// and nesting it under ours would file it under an agent nobody has. And the
-/// path has one spelling: segments of `[a-z0-9._-]`, none empty, so `agents/x/`,
-/// `agents//x` and `/agents/x` are not three more names for `agents/x`, and a
-/// second scheme (`user://`, `https://`, `agent:` inside a path) cannot nest.
+/// path has one spelling: segments of `[a-z0-9._-]`, none empty and none `.` or
+/// `..`, so `agents/x/`, `agents//x`, `/agents/x`, `agents/./x` and
+/// `agents/y/../x` are not more names for `agents/x`, and a second scheme
+/// (`user://`, `https://`, `agent:` inside a path) cannot nest.
 /// Nothing is repaired: a refused value stays unconsumed and reaches the payload
 /// plane.
 fn agent_named(cfg: &MapperConfig, name: &str) -> Option<AgentId> {
@@ -551,9 +618,12 @@ fn agent_named(cfg: &MapperConfig, name: &str) -> Option<AgentId> {
         }
         None => name,
     };
-    let canonical = path
-        .split('/')
-        .all(|segment| !segment.is_empty() && segment.chars().all(segment_char));
+    let canonical = path.split('/').all(|segment| {
+        !segment.is_empty()
+            && segment != "."
+            && segment != ".."
+            && segment.chars().all(segment_char)
+    });
     if !canonical {
         return None;
     }
@@ -621,6 +691,16 @@ pub enum Session {
 /// that collides with one the store mints for itself; and anybody holding the
 /// session id can recompute the qualifier and find its runs. The value itself
 /// is in the payload plane, lossless.
+///
+/// It is grouping, not a commitment and not a pseudonym. There is no key in it,
+/// so anybody who can read the metadata plane and guess a session can confirm
+/// the guess: an id AgentCore mints (a UUID or longer) is beyond enumeration, a
+/// short id a caller chose itself (`user-42`) is not, and its qualifier outlives
+/// `forget` exactly as a `prompt_hash` outlives the prompt. That is the same
+/// property `prompt_hash` has, chosen for the same reason: a keyed digest would
+/// let only the key holder find a session's runs from the session id AWS shows
+/// them, and a key lost or rotated would split every session in two. A
+/// deployment whose session ids name people mints random ones instead.
 pub fn session_qualifier(session: &str) -> String {
     let mut preimage = Vec::with_capacity(SESSION_QUALIFIER_TAG.len() + 1 + session.len());
     preimage.extend_from_slice(SESSION_QUALIFIER_TAG);
@@ -702,9 +782,10 @@ pub struct TraceAgents {
     order: VecDeque<Vec<u8>>,
 }
 
+/// What a scope names: one value, or more than one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Named {
-    One(AgentId),
+enum Named<T = AgentId> {
+    One(T),
     Several,
 }
 
@@ -780,6 +861,130 @@ fn scope_key(resource: &[Attr], span: &Span, caller: Option<&AgentId>) -> Option
         key.extend_from_slice(part);
     }
     Some(key)
+}
+
+/// The session each recent trace names, so a span that names none can take it.
+///
+/// AgentCore Runtime stamps `session.id` on every span its ADOT instrumentation
+/// exports, and the session reaches other spans only through OpenTelemetry
+/// baggage; a library that does not read baggage writes model or tool spans with
+/// no session, in the same trace, from the same service. Version 4 left those on
+/// the bare trace while their siblings sat under `<trace id>-<qualifier>`, so one
+/// invocation was two runs and nothing said so.
+///
+/// The rule, in the scope [`TraceAgents`] uses (one trace, one `service.name`,
+/// one caller):
+/// - A span with no `session.id` takes the session when the scope names exactly
+///   one. A span whose own value was refused does not: it is counted as
+///   unusable and keeps the bare trace.
+/// - When the scope names several, a span with none keeps the bare trace, and is
+///   counted as split: no session can be chosen for it without a guess.
+/// - A span mapped before any span of its scope named a session keeps the bare
+///   trace, and is counted as split the moment a later batch names one.
+/// - A span lent the one session its scope named is counted as split when a
+///   later batch names a second, because its record may be in the wrong run.
+///
+/// A record already written is never moved: the count is what says the
+/// grouping was lost. The memory is bounded like [`TraceAgents`]', the oldest of
+/// [`TRACE_AGENTS_REMEMBERED`] scopes forgotten first and empty after a restart,
+/// and a split whose scope was forgotten before its session arrived is not seen.
+#[derive(Debug, Default)]
+pub struct TraceSessions {
+    scopes: HashMap<Vec<u8>, ScopeSessions>,
+    order: VecDeque<Vec<u8>>,
+}
+
+#[derive(Debug, Default)]
+struct ScopeSessions {
+    named: Option<Named<String>>,
+    /// Records of this scope kept on the bare trace before a session was named.
+    bare: u32,
+    /// Records of this scope lent the one session it named.
+    lent: u32,
+}
+
+impl TraceSessions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Note the session `span` names, if it names a usable one. Returns how many
+    /// records already written this reveals as split off their session's run.
+    pub fn learn(&mut self, resource: &[Attr], span: &Span, caller: Option<&AgentId>) -> u32 {
+        let Session::Named(qualifier) = session_of(span) else {
+            return 0;
+        };
+        let Some(key) = scope_key(resource, span, caller) else {
+            return 0;
+        };
+        let scope = self.scope(key);
+        let next = match &scope.named {
+            None => Named::One(qualifier),
+            Some(Named::One(known)) if *known != qualifier => Named::Several,
+            Some(_) => return 0,
+        };
+        // The first session reveals the records kept bare before it; a second
+        // reveals the records lent the first.
+        let revealed = if scope.named.is_none() {
+            std::mem::take(&mut scope.bare)
+        } else {
+            std::mem::take(&mut scope.lent)
+        };
+        scope.named = Some(next);
+        revealed
+    }
+
+    /// The qualifier to lend `span`: the one session its scope names, when the
+    /// span carries no `session.id` of its own.
+    pub fn session_for(
+        &self,
+        resource: &[Attr],
+        span: &Span,
+        caller: Option<&AgentId>,
+    ) -> Option<&str> {
+        if session_of(span) != Session::Absent {
+            return None;
+        }
+        match &self.scopes.get(&scope_key(resource, span, caller)?)?.named {
+            Some(Named::One(qualifier)) => Some(qualifier),
+            _ => None,
+        }
+    }
+
+    /// Note that a record of `span` was kept. Returns 1 when it is split off its
+    /// session's run now, 0 otherwise (a later [`Self::learn`] may still say so).
+    pub fn mapped(&mut self, resource: &[Attr], span: &Span, caller: Option<&AgentId>) -> u32 {
+        if session_of(span) != Session::Absent {
+            return 0;
+        }
+        let Some(key) = scope_key(resource, span, caller) else {
+            return 0;
+        };
+        let scope = self.scope(key);
+        match scope.named {
+            None => {
+                scope.bare = scope.bare.saturating_add(1);
+                0
+            }
+            Some(Named::One(_)) => {
+                scope.lent = scope.lent.saturating_add(1);
+                0
+            }
+            Some(Named::Several) => 1,
+        }
+    }
+
+    fn scope(&mut self, key: Vec<u8>) -> &mut ScopeSessions {
+        if !self.scopes.contains_key(&key) {
+            if self.order.len() >= TRACE_AGENTS_REMEMBERED
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.scopes.remove(&oldest);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.scopes.entry(key).or_default()
+    }
 }
 
 fn basis_from(span: &Span, consumed: &mut BTreeSet<&'static str>) -> Basis {
