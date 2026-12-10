@@ -89,15 +89,16 @@ use trailryx_record::{
 /// `<trace id>-<session qualifier>` (see [`session_qualifier`]).
 ///
 /// Version 5 closed three readings version 4 left open, all from the review of
-/// that change. A span that names no session takes the one session its trace
-/// names within the same service and caller (see [`TraceSessions`]), where
+/// that change. A span that names no session takes the one session its export
+/// names in its trace, service and caller (see [`TraceSessions`]), where
 /// version 4 left it on the bare trace, so one invocation whose model and tool
 /// spans came from a library outside the runtime's baggage was split across two
 /// runs and nothing counted it; a split that cannot be avoided is now counted as
 /// `split_session_run`. A path segment of `.` or `..` names no agent, where
 /// version 4 took `agents/../x` as a further spelling of somebody's id. And a
 /// Strands event-loop cycle span is a grouping span ([`GROUPING`]): no record and
-/// no loss, where version 4 counted each one as an unknown operation. A record
+/// no loss, where version 4 counted each one as an unknown operation, and a span
+/// it groups names the cycle's own parent instead ([`GroupingParents`]). A record
 /// stamped 4 whose span named no session may sit under the bare trace while its
 /// siblings sit under `<trace id>-<qualifier>`, and a record stamped 4 may name
 /// an agent through a dot segment.
@@ -247,10 +248,10 @@ pub struct Report {
     /// sessions sharing one trace id became one run.
     pub unusable_session: u32,
     /// Mapped spans of one trace, service and caller that ended up under a run
-    /// other than their session's (see [`TraceSessions`]): a span that named no
-    /// session in a trace naming several, spans mapped before a later batch
-    /// named the trace's session, and spans lent a session that a later batch
-    /// contradicted. Not a loss of records: every one is written. It is the loss
+    /// other than their session's (see [`TraceSessions`]): a span with no
+    /// session in an export naming several, a span whose session was named in an
+    /// earlier or a later export, and a span lent a session that another export
+    /// contradicts. Not a loss of records: every one is written. It is the loss
     /// of the grouping the emitter asked for, which is why it is an anomaly.
     pub split_session: u32,
     /// Spans that were a framework's grouping span ([`Rejection::Grouping`]).
@@ -468,8 +469,9 @@ pub fn map_span(
     // like a prompt beside `prompt_hash`, the value reaches the payload plane
     // as written and only a digest of it is metadata. An unreadable value is
     // counted by the source.
-    // A span with no session of its own takes the one its trace names, so one
-    // invocation is one run even when only some of its spans carry the session.
+    // A span with no session of its own takes the one its export names in its
+    // trace, so one invocation is one run even when only some of its spans carry
+    // the session.
     let own = session_of(span);
     let lent = match own {
         Session::Absent => trace_session,
@@ -658,7 +660,8 @@ const AGENT_SCHEME: &str = "agent://";
 const SESSION: &str = "session.id";
 
 /// What an SDK writes into `session.id` when it has no session. Compared after
-/// trimming and lowercasing, and only to refuse: nothing here is a session.
+/// lowercasing, and only to refuse: nothing here is a session. A value with a
+/// space around it is refused by the printable-ASCII check anyway.
 const NOT_A_SESSION: &[&str] = &[
     "",
     "none",
@@ -751,7 +754,7 @@ pub fn session_of(span: &Span) -> Session {
     let Some(raw) = first.value.as_str() else {
         return Session::Unusable;
     };
-    if NOT_A_SESSION.contains(&raw.trim().to_ascii_lowercase().as_str())
+    if NOT_A_SESSION.contains(&raw.to_ascii_lowercase().as_str())
         || raw.len() > SESSION_MAX_BYTES
         || !raw.bytes().all(|b| b.is_ascii_graphic())
     {
@@ -908,7 +911,12 @@ fn scope_key(resource: &[Attr], span: &Span, caller: Option<&AgentId>) -> Option
 /// was lost. The memory is bounded like [`TraceAgents`]', the oldest of
 /// [`TRACE_AGENTS_REMEMBERED`] scopes forgotten first and empty after a restart,
 /// so a split whose other half arrives after a restart or an eviction is not
-/// counted.
+/// counted. Every trace whose spans carry no session takes a place in it too,
+/// because a later export may still name one, so a busy fleet without sessions
+/// shortens how long a split can wait to be seen; it never changes a run.
+/// When a second session arrives, every loan of the first is counted, although
+/// some of those records may well be in the right run: the count is an upper
+/// bound, never an undercount.
 #[derive(Debug, Default)]
 pub struct TraceSessions {
     /// What the export being mapped names, per scope; the only thing lent from.
@@ -1024,6 +1032,69 @@ fn with(named: Option<Named<String>>, qualifier: &str) -> Named<String> {
         None => Named::One(qualifier.to_owned()),
         Some(Named::One(known)) if known == qualifier => Named::One(known),
         Some(_) => Named::Several,
+    }
+}
+
+/// How many grouping spans in a row [`GroupingParents::reparent`] looks through.
+const GROUPING_DEPTH: usize = 16;
+
+/// The parent each grouping span of an export names, so a span it groups names
+/// that parent instead of a span that writes no record.
+///
+/// A Strands cycle span is the parent of its cycle's `chat` and `execute_tool`
+/// spans and writes no record ([`GROUPING`]), so an edge to it would resolve to
+/// nothing and the store would write a lost edge for every model and tool call.
+/// The cycle is looked through: the child names the cycle's own parent, the
+/// agent's `invoke_agent` span, which is the causal relation the cycle sat
+/// inside. Only within one export, for the reason [`TraceSessions`] lends only
+/// within one, so a record's edges do not depend on what a process remembers; a
+/// child exported apart from its cycle keeps the edge to the cycle and the store
+/// counts it lost, as before. Keyed by span id alone, as the store's own
+/// correlation is.
+#[derive(Debug, Default)]
+pub struct GroupingParents {
+    parents: HashMap<Vec<u8>, Option<Vec<u8>>>,
+}
+
+impl GroupingParents {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Start an export: forget the grouping spans of the previous one.
+    pub fn begin_export(&mut self) {
+        self.parents.clear();
+    }
+
+    /// Note `span` if it is a grouping span with an id of its own.
+    pub fn learn(&mut self, span: &Span) {
+        let grouping = span
+            .attr(OPERATION)
+            .and_then(Value::as_str)
+            .is_some_and(|operation| GROUPING.contains(&operation));
+        if !grouping {
+            return;
+        }
+        if let Some(id) = span.own_id() {
+            let parent = span.has_parent().then(|| span.parent_span_id.clone());
+            self.parents.insert(id.to_vec(), parent);
+        }
+    }
+
+    /// Point `ingest`'s parent past any grouping span of this export it names.
+    pub fn reparent(&self, ingest: &mut Ingest) {
+        let Some(correlation) = ingest.correlation.as_mut() else {
+            return;
+        };
+        for _ in 0..GROUPING_DEPTH {
+            let Some(parent) = &correlation.parent else {
+                return;
+            };
+            let Some(up) = self.parents.get(parent.as_bytes()) else {
+                return;
+            };
+            correlation.parent = up.as_deref().and_then(SourceKey::new);
+        }
     }
 }
 

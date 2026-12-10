@@ -22,7 +22,8 @@
 
 use crate::otlp::{Dropped, Limits, decode_trace_request};
 use crate::semconv::{
-    MAPPER_VERSION, MapperConfig, Rejection, Report, TraceAgents, TraceSessions, map_span,
+    GroupingParents, MAPPER_VERSION, MapperConfig, Rejection, Report, TraceAgents, TraceSessions,
+    map_span,
 };
 use std::collections::VecDeque;
 use trailryx_contracts::contracts::{
@@ -61,8 +62,10 @@ pub struct OtlpSource {
     anomalies_reported: u64,
     /// The agent each recent trace names, for its spans that name none (#80).
     trace_agents: TraceAgents,
-    /// The session each recent trace names, for its spans that carry none.
+    /// The session each export names, for its spans that carry none.
     trace_sessions: TraceSessions,
+    /// The parent each grouping span of an export names, for the spans it groups.
+    grouping_parents: GroupingParents,
 }
 
 impl OtlpSource {
@@ -83,6 +86,7 @@ impl OtlpSource {
             anomalies_reported: 0,
             trace_agents: TraceAgents::new(),
             trace_sessions: TraceSessions::new(),
+            grouping_parents: GroupingParents::new(),
         }
     }
 
@@ -141,6 +145,7 @@ impl OtlpSource {
         // a span that names no session takes the one its trace names in this
         // batch, and never one remembered from another.
         self.trace_sessions.begin_export();
+        self.grouping_parents.begin_export();
         for resource_spans in &request.resource_spans {
             for scope in &resource_spans.scopes {
                 for span in &scope.spans {
@@ -150,6 +155,7 @@ impl OtlpSource {
                         .trace_sessions
                         .learn(&resource_spans.resource, span, caller);
                     self.report.note_split(split);
+                    self.grouping_parents.learn(span);
                 }
             }
         }
@@ -177,7 +183,8 @@ impl OtlpSource {
                             self.report.note(Rejection::NotTheCaller);
                             refused.push((ingest.meta.agent_id, ingest.meta.run_id));
                         }
-                        Ok(ingest) => {
+                        Ok(mut ingest) => {
+                            self.grouping_parents.reparent(&mut ingest);
                             self.next_cursor += 1;
                             self.report.mapped = self.report.mapped.saturating_add(1);
                             self.report.note_session(span);

@@ -722,8 +722,16 @@ fn spans_without_a_session_take_the_one_session_their_trace_names() {
     }
     // The two that were lent say so; the root, which named it, does not.
     let note = format!("session_lent_by_export\t{}", qualifier(SESSIONS[0]));
-    assert!(diagnostic(&items[0]).contains(&note), "{}", diagnostic(&items[0]));
-    assert!(diagnostic(&items[1]).contains(&note), "{}", diagnostic(&items[1]));
+    assert!(
+        diagnostic(&items[0]).contains(&note),
+        "{}",
+        diagnostic(&items[0])
+    );
+    assert!(
+        diagnostic(&items[1]).contains(&note),
+        "{}",
+        diagnostic(&items[1])
+    );
     assert!(!diagnostic(&items[2]).contains("session_lent"));
     assert!(
         !src.has_unreported_anomaly(),
@@ -966,21 +974,25 @@ fn the_jsonl_door_lends_and_counts_the_session_the_same_way() {
         line(&[span(1, None), span(2, Some(SESSIONS[0]))]).as_bytes(),
         NOW,
     );
+    // The next line carries a span with no session: a line is an export, and a
+    // loan never reaches across exports, so it keeps the bare trace.
+    src.accept_chunk(line(&[span(4, None)]).as_bytes(), NOW);
     // The next line names a second session, which contradicts the loan.
     src.accept_chunk(line(&[span(3, Some(SESSIONS[1]))]).as_bytes(), NOW);
     let items = src.poll(10).unwrap();
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4);
     assert_eq!(
         items[0].meta.run_id.as_str(),
         run_of(SHARED_TRACE_HEX, SESSIONS[0])
     );
+    assert_eq!(items[2].meta.run_id.as_str(), SHARED_TRACE_HEX);
     assert!(
         src.has_unreported_anomaly(),
         "the contradicted loan was not counted"
     );
     let note = src.anomaly_event(NOW).expect("an anomaly record");
     let text = diagnostic(&note);
-    assert!(text.contains("split_session_run\t1"), "{text}");
+    assert!(text.contains("split_session_run\t2"), "{text}");
 }
 
 #[test]
@@ -1059,6 +1071,32 @@ fn a_strands_event_loop_cycle_is_a_grouping_span_and_not_a_loss() {
             anomaly_text(&mut src)
         );
     }
+}
+
+fn parent_of(ingest: &Ingest) -> Option<Vec<u8>> {
+    let correlation = ingest.correlation.as_ref()?;
+    Some(correlation.parent.as_ref()?.as_bytes().to_vec())
+}
+
+#[test]
+fn a_span_grouped_by_a_cycle_names_the_cycles_parent() {
+    // The cycle writes no record, so an edge to it would resolve to nothing and
+    // the store would count a lost edge for every model and tool call. Within
+    // the export that carries the cycle, its children name the agent span the
+    // cycle sat in; a child exported without its cycle keeps the edge it wrote.
+    let root = vec![0x10; 8];
+    let cycle = vec![0x11; 8];
+    let mut spans = the_run_shape(SESSIONS[0]);
+    spans.push(cycle_span("execute_event_loop_cycle"));
+    let items = mapped(&spans);
+    assert_eq!(items.len(), 3);
+    assert_eq!(parent_of(&items[0]), Some(root.clone()), "the chat span");
+    assert_eq!(parent_of(&items[1]), Some(root), "the tool span");
+    assert_eq!(parent_of(&items[2]), None, "the root has no parent");
+
+    let apart = mapped(&the_run_shape(SESSIONS[0]));
+    assert_eq!(parent_of(&apart[0]), Some(cycle.clone()));
+    assert_eq!(parent_of(&apart[1]), Some(cycle));
 }
 
 #[test]
@@ -1164,12 +1202,24 @@ fn an_agentcore_export_with_strands_cycle_spans_is_four_runs_and_no_loss() {
     for item in &items {
         assert_eq!(item.meta.agent_id.as_str(), AGENT_URI);
     }
+    // Every edge lands on a span that is a record: none points at a cycle.
+    let recorded: Vec<Vec<u8>> = items
+        .iter()
+        .filter_map(|i| Some(i.correlation.as_ref()?.id.as_bytes().to_vec()))
+        .collect();
+    for item in &items {
+        if let Some(parent) = parent_of(item) {
+            assert!(recorded.contains(&parent), "an edge to a cycle span");
+        }
+    }
     assert_eq!(counter(&src, "grouping_spans"), 8);
     assert_eq!(counter(&src, "unknown_operation"), 0);
     assert!(
         !src.has_unreported_anomaly(),
         "{}",
-        src.anomaly_event(NOW).map(|n| diagnostic(&n)).unwrap_or_default()
+        src.anomaly_event(NOW)
+            .map(|n| diagnostic(&n))
+            .unwrap_or_default()
     );
 }
 
@@ -1189,7 +1239,10 @@ fn an_agentcore_export_whose_model_calls_carry_no_session_lends_within_the_expor
         .iter()
         .filter(|i| diagnostic(i).contains("session_lent_by_export"))
         .count();
-    assert_eq!(lent, 2, "the two botocore model calls were lent the session");
+    assert_eq!(
+        lent, 2,
+        "the two botocore model calls were lent the session"
+    );
     let second_trace = "6b2e1d4fac304b7f9e8d7c6b5a493827";
     assert_eq!(items[4].meta.run_id.as_str(), second_trace);
     assert_eq!(items[5].meta.run_id.as_str(), second_trace);
@@ -1202,4 +1255,3 @@ fn an_agentcore_export_whose_model_calls_carry_no_session_lends_within_the_expor
     let note = src.anomaly_event(NOW).expect("the split is an anomaly");
     assert!(diagnostic(&note).contains("split_session_run\t2"));
 }
-

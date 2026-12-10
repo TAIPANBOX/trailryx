@@ -47,7 +47,9 @@
 
 use crate::otlp::{Dropped, Limits as OtlpLimits};
 use crate::otlpjson::{ShapeReport, decode_traces_data};
-use crate::semconv::{MAPPER_VERSION, MapperConfig, Report, TraceAgents, TraceSessions, map_span};
+use crate::semconv::{
+    GroupingParents, MAPPER_VERSION, MapperConfig, Report, TraceAgents, TraceSessions, map_span,
+};
 use std::collections::VecDeque;
 use std::fmt;
 use trailryx_contracts::contracts::{
@@ -224,7 +226,7 @@ pub struct Counters {
 }
 
 impl Counters {
-    /// How many counters there are. Eight from the mapper, thirteen from the
+    /// How many counters there are. Ten from the mapper, thirteen from the
     /// framing, five from the bounds, thirteen from the shape.
     pub const COUNT: usize = 10 + 13 + 5 + 13;
 
@@ -453,8 +455,10 @@ pub struct JsonlSource {
     stalled: bool,
     /// The agent each recent trace names, for its spans that name none (#80).
     trace_agents: TraceAgents,
-    /// The session each recent trace names, for its spans that carry none.
+    /// The session each export names, for its spans that carry none.
     trace_sessions: TraceSessions,
+    /// The parent each grouping span of a line names, for the spans it groups.
+    grouping_parents: GroupingParents,
 }
 
 impl JsonlSource {
@@ -499,6 +503,7 @@ impl JsonlSource {
             stalled: false,
             trace_agents: TraceAgents::new(),
             trace_sessions: TraceSessions::new(),
+            grouping_parents: GroupingParents::new(),
         }
     }
 
@@ -654,6 +659,7 @@ impl JsonlSource {
         // that names no agent takes the one a child on the same line names, and a
         // span with no session takes the one its trace names on this line only.
         self.trace_sessions.begin_export();
+        self.grouping_parents.begin_export();
         for resource_spans in &decoded.request.resource_spans {
             for scope in &resource_spans.scopes {
                 for span in &scope.spans {
@@ -663,6 +669,7 @@ impl JsonlSource {
                         .trace_sessions
                         .learn(&resource_spans.resource, span, None);
                     self.counters.mapping.note_split(split);
+                    self.grouping_parents.learn(span);
                 }
             }
         }
@@ -686,7 +693,8 @@ impl JsonlSource {
                             .session_for(&resource_spans.resource, span, None),
                         cursor,
                     ) {
-                        Ok(ingest) => {
+                        Ok(mut ingest) => {
+                            self.grouping_parents.reparent(&mut ingest);
                             self.next_cursor = self.next_cursor.saturating_add(1);
                             bump_small(&mut self.counters.mapping.mapped);
                             self.counters.mapping.note_session(span);

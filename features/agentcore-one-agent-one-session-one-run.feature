@@ -193,9 +193,9 @@ Feature: One agent has one id, and one session is one run
     # bound: a_session_is_not_lent_to_another_service_in_the_same_trace
 
   Scenario: A file of the same spans lends and counts the session the same way
-    Given OTLP/JSON lines where a span without a session sits beside its session and a later line names a second
+    Given OTLP/JSON lines where a span without a session sits beside its session, a later line holds another span without one, and a third names a second session
     When the file is read
-    Then the span is lent the session and the contradiction is counted
+    Then the first span is lent the session, the later one keeps the bare trace, and both splits are counted
     # bound: the_jsonl_door_lends_and_counts_the_session_the_same_way
 
   Scenario: A dot segment in an agent path names no agent
@@ -209,6 +209,12 @@ Feature: One agent has one id, and one session is one run
     When it is mapped
     Then the cycle writes no record, is not an unknown operation and raises no anomaly
     # bound: a_strands_event_loop_cycle_is_a_grouping_span_and_not_a_loss
+
+  Scenario: A span grouped by a cycle names the cycle's parent
+    Given a cycle span and the model and tool spans it groups in one export
+    When they are mapped
+    Then the model and tool records name the agent span the cycle sat in, and without the cycle in the export they keep the edge they wrote
+    # bound: a_span_grouped_by_a_cycle_names_the_cycles_parent
 
   Scenario: A grouping span is counted where an operator sees the file counters
     Given an OTLP/JSON line holding one execute_event_loop_cycle span
