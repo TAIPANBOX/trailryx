@@ -7,7 +7,7 @@
 ![Stage](https://img.shields.io/badge/stage-13%20of%2013-blue.svg)
 ![Core](https://img.shields.io/badge/core-frozen-success.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B%2C%20SQL%20facade%201.89%2B-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1446-success.svg)
+![Tests](https://img.shields.io/badge/tests-1467-success.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Dependencies](https://img.shields.io/badge/deps-0%20in%20the%20verifier-success.svg)
 ![Unsafe](https://img.shields.io/badge/unsafe-forbidden-success.svg)
@@ -322,7 +322,7 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-index` | Merkle history tree, completeness proofs, segment composition | 58 |
 | `trailryx-store` | sealing, the read surface, causal reconstruction, hot and cold tiering | 90 |
 | `trailryx-json` | a strict bounded RFC 8259 reader and a JSON Lines framer. Depends on nothing | 121 |
-| `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 152 |
+| `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 173 |
 | `trailryx-assemble` | what a source handed over, made into records | 29 |
 | `trailryx-erasure` | payload envelopes, the key hierarchy, erasure | 49 |
 | `trailryx-verify` | the offline verifier, including its own ECDSA and an RFC 3161 token reader, and the P-256 the ingest door checks agent tokens with. Depends on nothing | 55 |
@@ -780,7 +780,7 @@ not repeated here: a number written twice is a number that will disagree with it
 ## Try it
 
 ```bash
-cargo test                                    # 1446 tests
+cargo test                                    # 1467 tests
 cargo run --bin trailryx-sim-run -- --help
 ```
 
@@ -1387,6 +1387,37 @@ an invariant: every attribute lands in exactly one plane, never both, never
 neither. Nothing is repaired on the way: a model name that does not fit its
 field leaves the field empty rather than being lowercased into a different
 model.
+
+Which agent and which run. An agent is named by `gen_ai.agent.id`, then
+`gen_ai.agent.name`, then the resource's `service.name`, placed under the trust
+domain the operator configured. A value that is already an `agent://` URI in that
+domain is taken whole, so `agents/billing` and `agent://<domain>/agents/billing` are
+one agent. A path is canonical or it is nothing: non-empty segments of
+`[a-z0-9._-]`, so `agents/billing/`, `/agents/billing` and `agents//billing` name no
+agent rather than a second one. A URI in another domain, or any value that would
+nest a second scheme, names no agent either, and stays in the payload. Records
+written by mapper version 3 (the version is in every record's metadata) may carry
+the nested form `agent://<domain>/agent://<domain>/...`, and a store that ingested
+before and after the upgrade holds both spellings for one agent. The run is the
+trace id. When the span carries a usable `session.id`, as Amazon Bedrock AgentCore
+Runtime stamps on every span, the run is `<trace id>-<qualifier>`, where the
+qualifier is the first 8 bytes, in lowercase hex, of SHA-384 over
+`trailryx.otlp.session.v1`, a zero byte and the session id as sent. Every
+invocation of one session is therefore its own run with its own trace in it, and
+anybody holding the session id finds all of them by recomputing the qualifier;
+sessions that a caller propagated one trace id across are still separate runs. Any
+session id AgentCore mints (33 to 256 characters, mixed case) is taken, the session
+id itself stays in the payload byte for byte, and because the run is always derived
+from the trace, no session id can choose a run. A placeholder such as `none`, a
+value that is not printable ASCII without spaces or is over 256 bytes, or two
+different values leave the bare trace id as the run, and the anomaly record counts
+them as `unusable_session_id`. Such a record is indistinguishable, by its run, from
+one that named no session: if the caller propagated one trace id across those
+invocations, they share one run, and the count is what says the grouping was lost.
+`trailryx-node`
+keeps the metadata plane only, so whatever the payload plane would hold (prompts,
+completions, tool arguments, a refused agent value, a session id) is declined and counted there;
+see [What this process does not do](#what-this-process-does-not-do-and-why-each-one-is-absent-rather-than-stubbed).
 
 And the honest half. A span records that a call happened. It does not record
 the grounds on which it was allowed to happen: there is no OTLP attribute for a

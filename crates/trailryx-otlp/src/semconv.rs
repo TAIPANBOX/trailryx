@@ -73,7 +73,21 @@ use trailryx_record::{
 /// SDK put `gen_ai.agent.name` on some spans and not on the root (issue #80). A
 /// record stamped 2 whose agent came from `service.name` may name the service
 /// rather than the agent the rest of its run names.
-pub const MAPPER_VERSION: MapperVersion = MapperVersion(3);
+///
+/// Version 4 changed two readings at once, both found by one run of a Strands
+/// agent on Amazon Bedrock AgentCore Runtime (2026-12-10). An agent attribute
+/// whose value is already an `agent://` URI is taken whole when its trust domain
+/// is ours, where version 3 prefixed it again and wrote
+/// `agent://<domain>/agent://<domain>/...`; one in another domain, or any value
+/// whose path is not canonical (an empty segment, a trailing slash, a character
+/// outside `[a-z0-9._-]`, which is how a second scheme would nest), names no
+/// agent. And a usable `session.id`
+/// qualifies the run, where version 3 used the bare trace id and never read the
+/// session, so four AgentCore sessions that shared one trace id were filed as
+/// one run. A record stamped 3 may carry a nested agent id, and its run may hold
+/// several sessions; a record stamped 4 whose span named a session has the run
+/// `<trace id>-<session qualifier>` (see [`session_qualifier`]).
+pub const MAPPER_VERSION: MapperVersion = MapperVersion(4);
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -202,6 +216,13 @@ pub struct Report {
     /// anomaly, and one worth surfacing, because a fleet whose clocks have
     /// drifted produces an audit trail whose ordering cannot be defended.
     pub excessive_skew: u32,
+    /// Mapped spans that carried a `session.id` this mapper would not read: a
+    /// placeholder such as `none`, a value that is not a plain identifier, or
+    /// two different values (see [`session_of`]). Not a loss: the record is
+    /// written, under its bare trace id. It is an anomaly because the emitter
+    /// meant to tell its sessions apart and they were not, which is how four
+    /// sessions sharing one trace id became one run.
+    pub unusable_session: u32,
 }
 
 impl Report {
@@ -214,6 +235,16 @@ impl Report {
             Rejection::NotTheCaller => &mut self.not_the_caller,
         };
         *slot = slot.saturating_add(1);
+    }
+
+    /// Count a mapped span whose `session.id` was present and not taken.
+    ///
+    /// Called by every source after a span is mapped, so the reading that
+    /// decided the run and the reading that is counted are the same function.
+    pub fn note_session(&mut self, span: &Span) {
+        if session_of(span) == Session::Unusable {
+            self.unusable_session = self.unusable_session.saturating_add(1);
+        }
     }
 
     /// Spans that arrived and produced nothing.
@@ -359,12 +390,28 @@ pub fn map_span(
         Rejection::UnknownOperation,
     )?;
 
-    let run_id = run_id_from(&span.trace_id).ok_or(Rejection::NoRunId)?;
+    // A valid trace id is still required: OTLP calls a span without one
+    // invalid, and a session does not repair that.
+    let trace_run = run_id_from(&span.trace_id).ok_or(Rejection::NoRunId)?;
 
     // Keys consumed by a typed field or a classified payload part. What is left
     // over at the end is, by definition, what this version did not understand.
     let mut consumed: BTreeSet<&str> = BTreeSet::new();
     consumed.insert(OPERATION);
+
+    // The run is the trace, qualified by the session when the span names one
+    // this mapper can read. The trace id stays in the run either way, so a
+    // record can always be found from its trace and every invocation of one
+    // session stays a run of its own. The session itself is never consumed:
+    // like a prompt beside `prompt_hash`, the value reaches the payload plane
+    // as written and only a digest of it is metadata. An unreadable value is
+    // counted by the source.
+    let run_id = match session_of(span) {
+        Session::Named(qualifier) => {
+            RunId::parse(format!("{trace_run}-{qualifier}")).map_err(|_| Rejection::NoRunId)?
+        }
+        Session::Absent | Session::Unusable => trace_run,
+    };
 
     let agent_id = agent_from(cfg, resource, span, trace_agent, &mut consumed);
 
@@ -378,7 +425,10 @@ pub fn map_span(
         agent_id,
         run_id,
         // OTLP has no notion of one run being the child of another. A trace is
-        // a trace. `gen_ai.conversation.id` is not this either: a conversation
+        // a trace, and a session qualifies the run (see `session_of`) rather
+        // than spawning it: this field is a causal hop for the store's traversal,
+        // and a session is no run with records of its own to hop to.
+        // `gen_ai.conversation.id` is not this either: a conversation
         // outlives a run and contains many. Left empty rather than filled with
         // something that would read as a delegation and is not one.
         parent_run_id: None,
@@ -457,7 +507,7 @@ fn agent_from(
         .iter()
         .find(|a| a.key == "service.name")
         .and_then(|a| a.value.as_str())
-        && let Ok(id) = AgentId::parse_strict(format!("agent://{}/{}", cfg.trust_domain, name))
+        && let Some(id) = agent_named(cfg, name)
     {
         return id;
     }
@@ -468,12 +518,150 @@ fn agent_from(
 fn own_agent(cfg: &MapperConfig, span: &Span) -> Option<(&'static str, AgentId)> {
     for key in ["gen_ai.agent.id", "gen_ai.agent.name"] {
         if let Some(name) = span.attr(key).and_then(Value::as_str)
-            && let Ok(id) = AgentId::parse_strict(format!("agent://{}/{}", cfg.trust_domain, name))
+            && let Some(id) = agent_named(cfg, name)
         {
             return Some((key, id));
         }
     }
     None
+}
+
+/// The one canonical identifier a name stands for under our trust domain.
+///
+/// A bare name is placed under the domain, as it always was. A value that is
+/// already an `agent://` URI is taken whole when its domain is ours, so a name
+/// and the URI it stands for are one agent and never
+/// `agent://<domain>/agent://<domain>/...`, which is what version 3 wrote for a
+/// Strands agent that put its full id in `gen_ai.agent.id`. A URI in another
+/// domain names no agent: a span may not claim another domain (invariant 35),
+/// and nesting it under ours would file it under an agent nobody has. And the
+/// path has one spelling: segments of `[a-z0-9._-]`, none empty, so `agents/x/`,
+/// `agents//x` and `/agents/x` are not three more names for `agents/x`, and a
+/// second scheme (`user://`, `https://`, `agent:` inside a path) cannot nest.
+/// Nothing is repaired: a refused value stays unconsumed and reaches the payload
+/// plane.
+fn agent_named(cfg: &MapperConfig, name: &str) -> Option<AgentId> {
+    let path = match name.strip_prefix(AGENT_SCHEME) {
+        Some(rest) => {
+            let (domain, path) = rest.split_once('/')?;
+            if domain != cfg.trust_domain {
+                return None;
+            }
+            path
+        }
+        None => name,
+    };
+    let canonical = path
+        .split('/')
+        .all(|segment| !segment.is_empty() && segment.chars().all(segment_char));
+    if !canonical {
+        return None;
+    }
+    AgentId::parse_strict(format!("{AGENT_SCHEME}{}/{path}", cfg.trust_domain)).ok()
+}
+
+/// The characters of one path segment, as the Agent Passport spec allows them.
+fn segment_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+}
+
+const AGENT_SCHEME: &str = "agent://";
+
+/// The attribute a session arrives in. AgentCore Runtime stamps it on every
+/// span it exports through ADOT, and an agent outside ADOT sets it itself.
+const SESSION: &str = "session.id";
+
+/// What an SDK writes into `session.id` when it has no session. Compared after
+/// trimming and lowercasing, and only to refuse: nothing here is a session.
+const NOT_A_SESSION: &[&str] = &[
+    "",
+    "none",
+    "null",
+    "nil",
+    "undefined",
+    "unknown",
+    "n/a",
+    "na",
+    "-",
+    "0",
+    "default",
+    "false",
+    "true",
+];
+
+/// The longest session this mapper reads: AgentCore's `runtimeSessionId` is 33
+/// to 256 characters of `[a-zA-Z0-9-_]`, and nothing longer is an identifier.
+pub const SESSION_MAX_BYTES: usize = 256;
+
+/// The domain-separation tag of [`session_qualifier`], versioned so that a
+/// different derivation is a different tag and never the same run by accident.
+pub const SESSION_QUALIFIER_TAG: &[u8] = b"trailryx.otlp.session.v1";
+
+/// What a span's `session.id` says about its run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Session {
+    /// No `session.id`: the trace is the run, as it always was.
+    Absent,
+    /// A session, as its [`session_qualifier`].
+    Named(String),
+    /// Present and not read: a placeholder, a value that is not a plain
+    /// identifier, or two different values. The bare trace is the run, and
+    /// [`Report::unusable_session`] counts it.
+    Unusable,
+}
+
+/// The 16 lowercase hex characters a session adds to its runs.
+///
+/// The first eight bytes of SHA-384 over [`SESSION_QUALIFIER_TAG`], a zero
+/// byte and the session exactly as the span carried it. A digest rather than
+/// the value, for three reasons: a run id is at most 64 bytes of `[a-z0-9._-]`
+/// while AgentCore's session ids reach 256 characters and mixed case, so the
+/// value cannot be carried losslessly and lowercasing it would merge sessions;
+/// the run stays derived from the trace, so a sender cannot choose a run id
+/// that collides with one the store mints for itself; and anybody holding the
+/// session id can recompute the qualifier and find its runs. The value itself
+/// is in the payload plane, lossless.
+pub fn session_qualifier(session: &str) -> String {
+    let mut preimage = Vec::with_capacity(SESSION_QUALIFIER_TAG.len() + 1 + session.len());
+    preimage.extend_from_slice(SESSION_QUALIFIER_TAG);
+    preimage.push(0);
+    preimage.extend_from_slice(session.as_bytes());
+    let digest = Sha384::digest(&preimage);
+    let mut hex = String::with_capacity(16);
+    for byte in &digest.0[..8] {
+        hex.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        hex.push(char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+    }
+    hex
+}
+
+/// Read a span's session.
+///
+/// A session is an identifier the agent's runtime mints for one isolated
+/// session (AgentCore's `runtimeSessionId`), and it qualifies the run so that
+/// separate sessions are separate runs even when the caller propagates one
+/// trace id across them, while every invocation of one session, each its own
+/// trace, stays a run of its own. Read only when it is one string, the same on
+/// every repeat, not a placeholder, at most [`SESSION_MAX_BYTES`] and printable
+/// ASCII without spaces. Nothing is repaired.
+pub fn session_of(span: &Span) -> Session {
+    let mut values = span.attributes.iter().filter(|a| a.key == SESSION);
+    let Some(first) = values.next() else {
+        return Session::Absent;
+    };
+    if values.any(|a| a.value != first.value) {
+        return Session::Unusable;
+    }
+    let Some(raw) = first.value.as_str() else {
+        return Session::Unusable;
+    };
+    if NOT_A_SESSION.contains(&raw.trim().to_ascii_lowercase().as_str())
+        || raw.len() > SESSION_MAX_BYTES
+        || !raw.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Session::Unusable;
+    }
+    Session::Named(session_qualifier(raw))
 }
 
 /// How many traces [`TraceAgents`] remembers before it forgets the oldest.

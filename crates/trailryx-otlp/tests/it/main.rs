@@ -8,6 +8,7 @@
 
 mod common;
 
+mod agentcore;
 mod caller;
 mod differential;
 mod hostile;
