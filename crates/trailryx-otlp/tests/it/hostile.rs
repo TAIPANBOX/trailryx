@@ -261,7 +261,7 @@ fn a_loss_becomes_a_record() {
     // Version 4 since invariant 56: an agent URI is not prefixed again and a
     // usable session.id is the run. Version 3 (#80) let a span take its trace's
     // agent; version 2 stopped treating an all-zero span id as a name.
-    assert!(detail.contains("mapper_version\t4"), "{detail}");
+    assert!(detail.contains("mapper_version\t5"), "{detail}");
 
     // Reporting is not repeating: nothing new means no second record.
     assert!(src.anomaly_event(NOW).is_none());

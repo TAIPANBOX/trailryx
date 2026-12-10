@@ -138,3 +138,104 @@ Feature: One agent has one id, and one session is one run
     When the file is read
     Then the agent and the run are what the socket would give, and a placeholder is counted
     # bound: the_jsonl_door_reads_the_agent_and_the_session_the_same_way
+
+  # The review of the change above left four readings open, closed together in
+  # mapper version 5: spans of one invocation that carry no session, the privacy
+  # of the qualifier (a README paragraph, not a scenario), dot segments in an agent
+  # path, and the Strands event-loop cycle span.
+
+  Scenario: Spans without a session take the one session their trace names
+    Given a Strands invocation whose root carries session.id and whose model and tool spans do not
+    When the batch is mapped
+    Then all three records are in the session's run and nothing is reported
+    # bound: spans_without_a_session_take_the_one_session_their_trace_names
+
+  Scenario: A session named in an earlier batch is not lent and the split is counted
+    Given a root naming its session in one batch and its model and tool spans in a later one
+    When both batches are mapped
+    Then the later spans keep the bare trace and are counted as split_session_run
+    # bound: a_session_named_in_an_earlier_batch_is_not_lent_and_the_split_is_counted
+
+  Scenario: A batch delivered again after a restart is filed where it was the first time
+    Given a batch whose spans carry no session, mapped once after the batch that named it
+    When a restarted process receives the same batch again
+    Then every record lands in the run the first delivery gave it
+    # bound: a_batch_redelivered_after_a_restart_is_filed_where_the_first_delivery_put_it
+
+  Scenario: A session named only in a later batch is counted as a split
+    Given model and tool spans exported before the root that names their session
+    When both batches are mapped
+    Then the early records keep the bare trace and the anomaly record counts them as split_session_run
+    # bound: a_session_named_only_in_a_later_batch_is_counted_as_a_split
+
+  Scenario: A span without a session in a trace of several sessions takes none
+    Given four sessions on one trace id and one more span that names no session
+    When they are mapped
+    Then that span keeps the bare trace and is counted as split_session_run
+    # bound: a_span_without_a_session_in_a_trace_of_several_sessions_takes_none_and_is_counted
+
+  Scenario: A lent session that a later batch contradicts is counted
+    Given spans lent the one session their trace named
+    When a later batch names a second session in the same trace
+    Then the lent records are counted as split_session_run
+    # bound: a_lent_session_contradicted_by_a_later_one_is_counted
+
+  Scenario: A span whose own session was refused is not lent the trace's
+    Given a trace naming one session and a span in it whose session.id is a placeholder
+    When they are mapped
+    Then that span keeps the bare trace and is counted as unusable, not as split
+    # bound: a_refused_session_is_not_lent_the_one_its_trace_names
+
+  Scenario: A session is not lent to another service in the same trace
+    Given a trace whose session is named by one service and a span from another service
+    When they are mapped
+    Then the other service's span keeps the bare trace and nothing is reported
+    # bound: a_session_is_not_lent_to_another_service_in_the_same_trace
+
+  Scenario: A file of the same spans lends and counts the session the same way
+    Given OTLP/JSON lines where a span without a session sits beside its session, a later line holds another span without one, and a third names a second session
+    When the file is read
+    Then the first span is lent the session, the later one keeps the bare trace, and both splits are counted
+    # bound: the_jsonl_door_lends_and_counts_the_session_the_same_way
+
+  Scenario: A dot segment in an agent path names no agent
+    Given agent values with a . or .. segment, by name and by URI
+    When each is mapped
+    Then none is taken and each falls through to the service, while a dot inside a segment stays part of the name
+    # bound: dot_segments_name_no_agent
+
+  Scenario: A Strands event-loop cycle span is a grouping span and not a loss
+    Given a Strands invocation with an execute_event_loop_cycle or execute_agent_loop_cycle span
+    When it is mapped
+    Then the cycle writes no record, is not an unknown operation and raises no anomaly
+    # bound: a_strands_event_loop_cycle_is_a_grouping_span_and_not_a_loss
+
+  Scenario: A span grouped by a cycle names the cycle's parent
+    Given a cycle span and the model and tool spans it groups in one export
+    When they are mapped
+    Then the model and tool records name the agent span the cycle sat in, and without the cycle in the export they keep the edge they wrote
+    # bound: a_span_grouped_by_a_cycle_names_the_cycles_parent
+
+  Scenario: A grouping span is counted where an operator sees the file counters
+    Given an OTLP/JSON line holding one execute_event_loop_cycle span
+    When the file is read
+    Then grouping_spans is 1 and nothing is reported as lost
+    # bound: a_grouping_span_is_counted_where_an_operator_sees_the_file_counters
+
+  Scenario: An operation nobody defined is still an unknown operation
+    Given operations that only resemble the cycle span's name
+    When each is mapped
+    Then each is refused and counted as an unknown operation
+    # bound: an_operation_nobody_defined_is_still_an_unknown_operation
+
+  Scenario: An AgentCore export with Strands cycle spans is four runs and no loss
+    Given the sanitised export of four invocations on one trace id, two cycle spans each
+    When the file is replayed
+    Then sixteen records form four runs of four, eight cycles count as grouping and nothing is reported
+    # bound: an_agentcore_export_with_strands_cycle_spans_is_four_runs_and_no_loss
+
+  Scenario: An AgentCore export whose model calls carry no session lends within the export
+    Given the sanitised export where the botocore model calls carry no session.id
+    When the file is replayed
+    Then calls in the same export as their session join its run, and calls exported earlier keep the bare trace and are counted
+    # bound: an_agentcore_export_whose_model_calls_carry_no_session_lends_within_the_export

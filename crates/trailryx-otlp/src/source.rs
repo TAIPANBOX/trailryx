@@ -21,7 +21,10 @@
 //! those two is the entire trust model.
 
 use crate::otlp::{Dropped, Limits, decode_trace_request};
-use crate::semconv::{MAPPER_VERSION, MapperConfig, Rejection, Report, TraceAgents, map_span};
+use crate::semconv::{
+    GroupingParents, MAPPER_VERSION, MapperConfig, Rejection, Report, TraceAgents, TraceSessions,
+    map_span,
+};
 use std::collections::VecDeque;
 use trailryx_contracts::contracts::{
     AdapterResult, Delivery, Ordering, Source, SourceDescriptor, Trust,
@@ -59,6 +62,10 @@ pub struct OtlpSource {
     anomalies_reported: u64,
     /// The agent each recent trace names, for its spans that name none (#80).
     trace_agents: TraceAgents,
+    /// The session each export names, for its spans that carry none.
+    trace_sessions: TraceSessions,
+    /// The parent each grouping span of an export names, for the spans it groups.
+    grouping_parents: GroupingParents,
 }
 
 impl OtlpSource {
@@ -78,6 +85,8 @@ impl OtlpSource {
             wire: WireReport::default(),
             anomalies_reported: 0,
             trace_agents: TraceAgents::new(),
+            trace_sessions: TraceSessions::new(),
+            grouping_parents: GroupingParents::new(),
         }
     }
 
@@ -132,12 +141,21 @@ impl OtlpSource {
         self.merge_dropped(request.dropped);
 
         // Every span of the batch is learned before any is mapped, so a root
-        // that names no agent takes the one a child in the same batch names.
+        // that names no agent takes the one a child in the same batch names, and
+        // a span that names no session takes the one its trace names in this
+        // batch, and never one remembered from another.
+        self.trace_sessions.begin_export();
+        self.grouping_parents.begin_export();
         for resource_spans in &request.resource_spans {
             for scope in &resource_spans.scopes {
                 for span in &scope.spans {
                     self.trace_agents
                         .learn(&self.cfg, &resource_spans.resource, span, caller);
+                    let split = self
+                        .trace_sessions
+                        .learn(&resource_spans.resource, span, caller);
+                    self.report.note_split(split);
+                    self.grouping_parents.learn(span);
                 }
             }
         }
@@ -155,6 +173,8 @@ impl OtlpSource {
                         span,
                         self.trace_agents
                             .agent_for(&resource_spans.resource, span, caller),
+                        self.trace_sessions
+                            .session_for(&resource_spans.resource, span, caller),
                         cursor,
                     ) {
                         Ok(ingest)
@@ -163,10 +183,15 @@ impl OtlpSource {
                             self.report.note(Rejection::NotTheCaller);
                             refused.push((ingest.meta.agent_id, ingest.meta.run_id));
                         }
-                        Ok(ingest) => {
+                        Ok(mut ingest) => {
+                            self.grouping_parents.reparent(&mut ingest);
                             self.next_cursor += 1;
                             self.report.mapped = self.report.mapped.saturating_add(1);
                             self.report.note_session(span);
+                            let split =
+                                self.trace_sessions
+                                    .mapped(&resource_spans.resource, span, caller);
+                            self.report.note_split(split);
                             // Both clocks are known here and nowhere else, so
                             // this is where disagreement gets noticed. The
                             // record is kept either way: an event with a bad
@@ -285,6 +310,7 @@ impl OtlpSource {
         u64::from(self.report.lost())
             + u64::from(self.report.excessive_skew)
             + u64::from(self.report.unusable_session)
+            + u64::from(self.report.split_session)
             + u64::from(self.wire.malformed_batches)
             + u64::from(self.dropped.spans)
             + u64::from(self.dropped.attributes)
@@ -322,6 +348,8 @@ impl OtlpSource {
              not_the_caller\t{}\n\
              excessive_clock_skew\t{}\n\
              unusable_session_id\t{}\n\
+             split_session_run\t{}\n\
+             grouping_spans\t{}\n\
              malformed_batches\t{}\n\
              dropped_spans\t{}\n\
              dropped_attributes\t{}\n\
@@ -337,6 +365,8 @@ impl OtlpSource {
             self.report.not_the_caller,
             self.report.excessive_skew,
             self.report.unusable_session,
+            self.report.split_session,
+            self.report.grouping,
             self.wire.malformed_batches,
             self.dropped.spans,
             self.dropped.attributes,

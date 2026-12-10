@@ -7,7 +7,7 @@
 ![Stage](https://img.shields.io/badge/stage-13%20of%2013-blue.svg)
 ![Core](https://img.shields.io/badge/core-frozen-success.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B%2C%20SQL%20facade%201.89%2B-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1467-success.svg)
+![Tests](https://img.shields.io/badge/tests-1483-success.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Dependencies](https://img.shields.io/badge/deps-0%20in%20the%20verifier-success.svg)
 ![Unsafe](https://img.shields.io/badge/unsafe-forbidden-success.svg)
@@ -322,7 +322,7 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-index` | Merkle history tree, completeness proofs, segment composition | 58 |
 | `trailryx-store` | sealing, the read surface, causal reconstruction, hot and cold tiering | 90 |
 | `trailryx-json` | a strict bounded RFC 8259 reader and a JSON Lines framer. Depends on nothing | 121 |
-| `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 173 |
+| `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 189 |
 | `trailryx-assemble` | what a source handed over, made into records | 29 |
 | `trailryx-erasure` | payload envelopes, the key hierarchy, erasure | 49 |
 | `trailryx-verify` | the offline verifier, including its own ECDSA and an RFC 3161 token reader, and the P-256 the ingest door checks agent tokens with. Depends on nothing | 55 |
@@ -780,7 +780,7 @@ not repeated here: a number written twice is a number that will disagree with it
 ## Try it
 
 ```bash
-cargo test                                    # 1467 tests
+cargo test                                    # 1483 tests
 cargo run --bin trailryx-sim-run -- --help
 ```
 
@@ -1393,8 +1393,10 @@ Which agent and which run. An agent is named by `gen_ai.agent.id`, then
 domain the operator configured. A value that is already an `agent://` URI in that
 domain is taken whole, so `agents/billing` and `agent://<domain>/agents/billing` are
 one agent. A path is canonical or it is nothing: non-empty segments of
-`[a-z0-9._-]`, so `agents/billing/`, `/agents/billing` and `agents//billing` name no
-agent rather than a second one. A URI in another domain, or any value that would
+`[a-z0-9._-]`, none of them `.` or `..`, so `agents/billing/`, `/agents/billing`,
+`agents//billing` and `agents/x/../billing` name no agent rather than a second one.
+That includes a bare name with a colon, such as `team:billing`, which mapper version
+3 took and version 4 onwards does not: the span falls through to the next candidate. A URI in another domain, or any value that would
 nest a second scheme, names no agent either, and stays in the payload. Records
 written by mapper version 3 (the version is in every record's metadata) may carry
 the nested form `agent://<domain>/agent://<domain>/...`, and a store that ingested
@@ -1405,7 +1407,29 @@ qualifier is the first 8 bytes, in lowercase hex, of SHA-384 over
 `trailryx.otlp.session.v1`, a zero byte and the session id as sent. Every
 invocation of one session is therefore its own run with its own trace in it, and
 anybody holding the session id finds all of them by recomputing the qualifier;
-sessions that a caller propagated one trace id across are still separate runs. Any
+sessions that a caller propagated one trace id across are still separate runs. The
+qualifier is grouping, not a commitment and not a pseudonym: it has no key, so
+anybody who can read the metadata and guess a session id can confirm the guess. An
+id AgentCore mints is far too long to guess; a short id a caller picked itself
+(`user-42`) is not, and its qualifier outlives `forget` the way `prompt_hash`
+outlives a prompt. A keyed digest would let only the key holder find a session's
+runs from the id AWS shows, and a lost or rotated key would split every session, so
+a deployment whose session ids name people should mint random ones. Spans
+that carry no `session.id` (a library outside the runtime's baggage, say) take the
+one session their trace names in the same export (one OTLP request, one JSONL line),
+within the same `service.name` and caller, so one invocation stays one run, and the
+record notes in its payload that the session was lent. Lending never reaches across
+exports, so a record's run depends only on the export that carried it, and a batch
+delivered again after a restart is filed where it was the first time. When lending
+cannot be done, the record keeps the bare trace id and the anomaly record counts it
+as `split_session_run`: an export naming several sessions in one trace, or a
+session named in an earlier or later export than the spans that lack it; a span
+lent a session that another export contradicts is counted too, and then every loan
+of the first session is counted, so the figure is an upper bound. Records already
+written are never moved. A lent record's run is checked the same way as any other,
+by recomputing the qualifier from the session id, which the record itself does not
+carry: it holds only the qualifier it was lent (`session_lent_by_export` in its
+payload), and the spans that named the session may have written no record at all. Any
 session id AgentCore mints (33 to 256 characters, mixed case) is taken, the session
 id itself stays in the payload byte for byte, and because the run is always derived
 from the trace, no session id can choose a run. A placeholder such as `none`, a
@@ -1414,6 +1438,13 @@ different values leave the bare trace id as the run, and the anomaly record coun
 them as `unusable_session_id`. Such a record is indistinguishable, by its run, from
 one that named no session: if the caller propagated one trace id across those
 invocations, they share one run, and the count is what says the grouping was lost.
+A Strands event-loop cycle span (`execute_event_loop_cycle`, or
+`execute_agent_loop_cycle` in the Strands trace documentation) groups one cycle's
+model call and tool calls and decides nothing itself, so it writes no record and is
+counted as `grouping_spans`, not as an unknown operation or a loss. A model or tool
+span inside it names the cycle's own parent, the agent's `invoke_agent` span, when
+the cycle is in the same export, so the store does not count a lost edge for each
+of them. All of this is `MAPPER_VERSION` 5.
 `trailryx-node`
 keeps the metadata plane only, so whatever the payload plane would hold (prompts,
 completions, tool arguments, a refused agent value, a session id) is declined and counted there;
