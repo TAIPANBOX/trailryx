@@ -78,8 +78,9 @@ jobs:
       matrix:
         include:
           # musl rather than gnu for both Linux targets: a statically linked
-          # binary runs on whatever the operator already has, and this project
-          # has no third-party crates to make that hard.
+          # binary runs on whatever the operator already has. The C in its
+          # dependencies (ring and aws-lc-sys among them) is compiled by zig in the
+          # musl linker step below.
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-latest
           - target: aarch64-unknown-linux-musl
@@ -98,14 +99,37 @@ jobs:
           rustup target add ${{ matrix.target }}
           rustc --version
 
-      # musl-tools carries the linker the musl targets need. Absent on the
-      # runner, and the failure it produces names `cc` rather than musl, which
-      # sends people the wrong way.
-      - name: musl linker
+      # The linker the musl targets need. Absent on the runner, and the failure
+      # it produces names `cc` rather than musl, which sends people the wrong
+      # way. Until 2026-12-10 this step installed `musl-tools` with an unpinned
+      # apt-get, which resolved to whatever the archive served that morning.
+      # Now zig, through cargo-zigbuild: zig is a C compiler and linker that
+      # carries musl for every architecture, and cargo-zigbuild hands it to
+      # cargo as the target's CC and linker, so the C in the dependencies is
+      # compiled by the toolchain that links the binary.
+      #
+      # zig from PyPI into a venv of its own (the runner's python is externally
+      # managed), with --require-hashes: pip refuses a wheel whose bytes are not
+      # the ones .github/requirements/ziglang.txt names. cargo-zigbuild from
+      # crates.io at a named version with --locked. Neither registry lets a
+      # published version be replaced, so these pins do not rot.
+      - name: musl linker (zig)
         if: endsWith(matrix.target, '-linux-musl')
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/python" -m pip install --require-hashes --no-deps --only-binary :all: -r .github/requirements/ziglang.txt
+          zigdir=$("$RUNNER_TEMP/zig/bin/python" -c 'import ziglang, os; print(os.path.dirname(ziglang.__file__))')
+          echo "$zigdir" >> "$GITHUB_PATH"
+          # The zig on PATH is the one the requirements file names, and no
+          # other: the runner image could gain a zig of its own one day.
+          want=$(sed -n 's/^ziglang==\([0-9][0-9.]*\).*/\1/p' .github/requirements/ziglang.txt)
+          got=$("$zigdir/zig" version)
+          [ -n "$want" ] && [ "$got" = "$want" ] || { echo "!! zig $got, expected $want" >&2; exit 1; }
+          echo "zig $got"
+          cargo install cargo-zigbuild --version 0.24.1 --locked
+          cargo zigbuild --version
 
       # --locked, so the binary on the release page is built from the lockfile
       # in the tag rather than from whatever resolved that morning. Without it a
@@ -121,7 +145,13 @@ jobs:
           case "${{ matrix.target }}" in
             *-linux-musl) bins+=(--bin trailryx-node) ;;
           esac
-          cargo build --release --locked --target ${{ matrix.target }} "${bins[@]}"
+          # `cargo zigbuild` where the target is musl: the same build, with zig
+          # as the C compiler and linker. darwin builds natively.
+          build=build
+          case "${{ matrix.target }}" in
+            *-linux-musl) build=zigbuild ;;
+          esac
+          cargo "$build" --release --locked --target ${{ matrix.target }} "${bins[@]}"
 
       # Named by target, because a file called `trailryx-verify` from four
       # different platforms in one directory is four files that overwrite each
@@ -144,6 +174,30 @@ jobs:
             shasum -a 256 ./* > "SHA256SUMS-${{ matrix.target }}"
           fi
           cat "SHA256SUMS-${{ matrix.target }}"
+
+      # The reason a musl binary is shipped at all is that it carries no
+      # dynamic dependency, so it runs on whatever the operator has. A linker
+      # change is exactly what could quietly undo that, so it is asserted here:
+      # `file` must say static, and `ldd` must find no dynamic loader to name.
+      - name: it is statically linked
+        if: endsWith(matrix.target, '-linux-musl')
+        shell: bash
+        run: |
+          set -u
+          for f in dist/trailryx-*-${{ matrix.target }}; do
+            ft=$(file -b "$f")
+            echo "  $f: $ft"
+            case "$ft" in
+              *"statically linked"*|*"static-pie linked"*) ;;
+              *) echo "!! $f is not statically linked" >&2; exit 1 ;;
+            esac
+            out=$(ldd "$f" 2>&1) || true
+            echo "  ldd: $out"
+            case "$out" in
+              *"statically linked"*|*"not a dynamic executable"*) ;;
+              *) echo "!! ldd found dynamic dependencies in $f" >&2; exit 1 ;;
+            esac
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
