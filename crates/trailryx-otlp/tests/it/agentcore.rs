@@ -929,21 +929,22 @@ fn a_refused_session_is_not_lent_the_one_its_trace_names() {
 fn a_session_is_not_lent_to_another_service_in_the_same_trace() {
     // A trace id crosses services in traceparent; a session named by one
     // service is not lent to another's spans, and no split is counted for a
-    // service that never named one.
-    let mut src = source();
-    src.accept(
-        &request(
-            &strands_resource(),
-            "strands.telemetry.tracer",
-            &the_run_shape(SESSIONS[0]),
-        ),
-        NOW,
-    );
+    // service that never named one. Both services arrive in ONE export, the
+    // only place a loan can happen: two encoded requests concatenated are one
+    // request whose resource_spans are both of theirs, as protobuf merges a
+    // repeated field.
     let other = SpanBuilder::new("chat")
         .trace_id(SHARED_TRACE.to_vec())
         .span_id(vec![0x77; 8])
         .str_attr("gen_ai.operation.name", "chat");
-    src.accept(&request(&service("billing-svc"), "scope", &[other]), NOW);
+    let mut one_export = request(
+        &strands_resource(),
+        "strands.telemetry.tracer",
+        &the_run_shape(SESSIONS[0]),
+    );
+    one_export.extend_from_slice(&request(&service("billing-svc"), "scope", &[other]));
+    let mut src = source();
+    src.accept(&one_export, NOW);
     let items = src.poll(100).unwrap();
     assert_eq!(items.len(), 4);
     assert_eq!(items[3].meta.run_id.as_str(), SHARED_TRACE_HEX);
