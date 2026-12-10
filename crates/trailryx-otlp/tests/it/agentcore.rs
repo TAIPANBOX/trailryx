@@ -914,6 +914,12 @@ fn a_refused_session_is_not_lent_the_one_its_trace_names() {
     let items = src.poll(100).unwrap();
     assert_eq!(items.len(), 4);
     assert_eq!(items[3].meta.run_id.as_str(), SHARED_TRACE_HEX);
+    // Nor does its payload claim a loan it did not get.
+    assert!(
+        !diagnostic(&items[3]).contains("session_lent"),
+        "{}",
+        diagnostic(&items[3])
+    );
     let text = anomaly_text(&mut src);
     assert!(text.contains("unusable_session_id\t1"), "{text}");
     assert!(text.contains("split_session_run\t0"), "{text}");
