@@ -47,9 +47,7 @@
 
 use crate::otlp::{Dropped, Limits as OtlpLimits};
 use crate::otlpjson::{ShapeReport, decode_traces_data};
-use crate::semconv::{
-    JSONL_ANOMALY_RUN, MAPPER_VERSION, MapperConfig, Report, TraceAgents, map_span,
-};
+use crate::semconv::{MAPPER_VERSION, MapperConfig, Report, TraceAgents, map_span};
 use std::collections::VecDeque;
 use std::fmt;
 use trailryx_contracts::contracts::{
@@ -902,7 +900,7 @@ impl JsonlSource {
         // `OtlpSource` assigns the watermark and then `?`s on construction, so a
         // trust domain that is too long once the anomaly agent's longer path is
         // appended discards the whole report and reports it as nothing to report.
-        let run_id = RunId::parse(format!("{JSONL_ANOMALY_RUN}{total}")).ok()?;
+        let run_id = RunId::parse(format!("jsonl-anomalies-{total}")).ok()?;
         // The trust domain comes from configuration and never from the wire, so
         // this identifier cannot be influenced by a line.
         let agent_id = AgentId::parse_strict(format!(

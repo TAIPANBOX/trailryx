@@ -21,9 +21,7 @@
 //! those two is the entire trust model.
 
 use crate::otlp::{Dropped, Limits, decode_trace_request};
-use crate::semconv::{
-    MAPPER_VERSION, MapperConfig, OTLP_ANOMALY_RUN, Rejection, Report, TraceAgents, map_span,
-};
+use crate::semconv::{MAPPER_VERSION, MapperConfig, Rejection, Report, TraceAgents, map_span};
 use std::collections::VecDeque;
 use trailryx_contracts::contracts::{
     AdapterResult, Delivery, Ordering, Source, SourceDescriptor, Trust,
@@ -311,7 +309,7 @@ impl OtlpSource {
         let since = total - self.anomalies_reported;
         self.anomalies_reported = total;
 
-        let run_id = RunId::parse(format!("{OTLP_ANOMALY_RUN}{}", self.anomalies_reported)).ok()?;
+        let run_id = RunId::parse(format!("otlp-anomalies-{}", self.anomalies_reported)).ok()?;
         let agent_id =
             AgentId::parse_strict(format!("agent://{}/trailryx.otlp", self.cfg.trust_domain()))
                 .ok()?;

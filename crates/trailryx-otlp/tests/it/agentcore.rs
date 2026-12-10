@@ -8,7 +8,13 @@
 //! the agent put its full id in `gen_ai.agent.id` and the mapper prefixed it
 //! again, and the four sessions were one run, because the run was the trace id
 //! and all four shared one. The fixtures are sanitised: the trace id is the one
-//! the run recorded, the session ids are rewritten, and no prompt is kept.
+//! the run recorded, the session ids are rewritten, and no prompt is kept. A
+//! copy of them is kept beside the run's evidence.
+//!
+//! A run is `<trace id>-<session qualifier>` when the span names a usable
+//! session, so the trace stays in every record and a session is found by
+//! recomputing its qualifier. The qualifier is recomputed here from the recipe,
+//! not imported, so a change to the recipe is a change these tests see.
 //!
 //! Invariant 56 in CLAUDE.md; scenarios in
 //! `features/agentcore-one-agent-one-session-one-run.feature`.
@@ -18,6 +24,7 @@ use crate::common;
 use common::*;
 use trailryx_contracts::contracts::Source;
 use trailryx_contracts::ingest::Ingest;
+use trailryx_crypto::Sha384;
 use trailryx_otlp::jsonl::JsonlSource;
 use trailryx_otlp::{MapperConfig, OtlpSource};
 use trailryx_record::{AgentId, EventType, PayloadClass, TenantId, Timestamp};
@@ -181,6 +188,8 @@ fn odd_agent_id_forms_never_nest_a_scheme() {
         "user://acme.example/alice",
         "https://evil.example/agents/x",
         "agent://acme.example/agents/user://acme.example/x",
+        "agent:/acme.example/x",
+        "agents/x:y",
     ] {
         let id = agent_named(odd);
         assert_eq!(
@@ -276,12 +285,39 @@ fn hostile_agent_names_never_produce_an_id_with_two_schemes() {
                 1,
                 "seed {seed}: {value:?} became {id}"
             );
+            let path = id
+                .strip_prefix("agent://acme.example/")
+                .unwrap_or_else(|| panic!("seed {seed}: {value:?} became {id}"));
             assert!(
-                id.starts_with("agent://acme.example/"),
-                "seed {seed}: {value:?} became {id}"
+                path.split('/').all(|seg| !seg.is_empty() && !seg.contains(':')),
+                "seed {seed}: {value:?} became {id}, whose path is not canonical"
             );
         }
     }
+}
+
+#[test]
+fn an_agent_path_has_one_spelling_and_odd_slashes_name_no_agent() {
+    // `agents/x/`, `/agents/x` and `agents//x` would each be a second id for
+    // the agent `agents/x`, and nothing would say the two were one. None is
+    // repaired: each falls through to the service, and the canonical spelling,
+    // by name or by URI, is the one id.
+    for odd in [
+        "agents/agentcore-strands/",
+        "/agents/agentcore-strands",
+        "agents//agentcore-strands",
+        "agent://acme.example/agents/agentcore-strands/",
+        "agent://acme.example//agents/agentcore-strands",
+        "agent://acme.example/agents//agentcore-strands",
+    ] {
+        let id = agent_named(odd);
+        assert_eq!(
+            id.as_str(),
+            "agent://acme.example/fallback-svc",
+            "{odd:?} was taken as {id}"
+        );
+    }
+    assert_eq!(agent_named("agents/agentcore-strands").as_str(), AGENT_URI);
 }
 
 #[test]
@@ -305,7 +341,7 @@ fn at_the_agent_token_door_an_agent_uri_on_the_span_is_the_caller() {
 }
 
 // ---------------------------------------------------------------------------
-// One session, one run
+// One session, one run per invocation, and the trace kept
 // ---------------------------------------------------------------------------
 
 const SESSIONS: [&str; 4] = [
@@ -314,6 +350,32 @@ const SESSIONS: [&str; 4] = [
     "agentcore-session-0003-cccccccccccccccc",
     "agentcore-session-0004-dddddddddddddddd",
 ];
+
+/// The qualifier a session adds to its runs, from the recipe in the README:
+/// the first eight bytes of SHA-384 over the tag, a zero byte and the session.
+fn qualifier(session: &str) -> String {
+    let mut preimage = b"trailryx.otlp.session.v1".to_vec();
+    preimage.push(0);
+    preimage.extend_from_slice(session.as_bytes());
+    let digest = Sha384::digest(&preimage);
+    digest.0[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex(trace: [u8; 16]) -> String {
+    trace.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn run_of(trace_hex: &str, session: &str) -> String {
+    format!("{trace_hex}-{}", qualifier(session))
+}
+
+#[test]
+fn the_session_qualifier_is_the_published_recipe() {
+    // A change detector, pinned from an independent SHA-384 (Python's hashlib),
+    // so the recipe in the README and the code cannot drift apart unseen.
+    assert_eq!(qualifier(SESSIONS[0]), "9b26786f40e46341");
+    assert_eq!(qualifier("none"), "e0a8c86b4af150fc");
+}
 
 #[test]
 fn separate_agentcore_sessions_in_one_trace_are_separate_runs() {
@@ -332,9 +394,10 @@ fn separate_agentcore_sessions_in_one_trace_are_separate_runs() {
     let items = src.poll(100).unwrap();
     assert_eq!(items.len(), 12);
     for (n, session) in SESSIONS.iter().enumerate() {
+        let expected = run_of(SHARED_TRACE_HEX, session);
         let run: Vec<&Ingest> = items
             .iter()
-            .filter(|i| i.meta.run_id.as_str() == *session)
+            .filter(|i| i.meta.run_id.as_str() == expected)
             .collect();
         assert_eq!(run.len(), 3, "session {n} is not its own run of three");
         assert_eq!(
@@ -348,25 +411,92 @@ fn separate_agentcore_sessions_in_one_trace_are_separate_runs() {
 }
 
 #[test]
-fn a_usable_session_is_in_metadata_and_not_also_in_the_payload() {
-    // Every attribute lands in exactly one plane: a session taken as the run
-    // is consumed, so a copy of it in the payload would be the second plane.
-    let items = mapped(&the_run_shape(SESSIONS[0]));
+fn every_invocation_of_one_session_is_its_own_run_and_keeps_its_trace() {
+    // AgentCore keeps a session for up to eight hours and each invocation in it
+    // is its own trace. Each invocation is its own run, its trace is in every
+    // record it wrote, and all of them carry the one session's qualifier, so a
+    // reader holding the session id finds every invocation of it.
+    let traces: [[u8; 16]; 3] = [[0x11; 16], [0x22; 16], [0x33; 16]];
+    let mut src = source();
+    for (n, trace) in traces.iter().enumerate() {
+        let spans = strands_session(
+            *trace,
+            0x10 + (n as u8) * 0x10,
+            &[("gen_ai.agent.id", AGENT_URI), ("session.id", SESSIONS[0])],
+        );
+        src.accept(
+            &request(&strands_resource(), "strands.telemetry.tracer", &spans),
+            NOW,
+        );
+    }
+    let items = src.poll(100).unwrap();
+    assert_eq!(items.len(), 9);
+    let suffix = format!("-{}", qualifier(SESSIONS[0]));
+    for trace in &traces {
+        let expected = run_of(&hex(*trace), SESSIONS[0]);
+        let run: Vec<&Ingest> = items
+            .iter()
+            .filter(|i| i.meta.run_id.as_str() == expected)
+            .collect();
+        assert_eq!(
+            run.len(),
+            3,
+            "the invocation in trace {} is not one run",
+            hex(*trace)
+        );
+    }
     for item in &items {
-        assert_eq!(item.meta.run_id.as_str(), SESSIONS[0]);
+        let run = item.meta.run_id.as_str();
+        assert!(run.ends_with(&suffix), "{run} lost the session");
+        let trace = run.strip_suffix(&suffix).unwrap();
         assert!(
-            !payload_text(item).contains("session.id"),
+            traces.iter().any(|t| hex(*t) == trace),
+            "{run} does not carry the trace it came from"
+        );
+    }
+}
+
+#[test]
+fn an_agentcore_session_id_of_any_shape_agentcore_mints_is_taken() {
+    // AgentCore's session ids are 33 to 256 characters of `[a-zA-Z0-9-_]`,
+    // mixed case. Two that differ only in case are two sessions.
+    let long = format!("{}{}", "Ab-_9".repeat(51), "z");
+    assert_eq!(long.len(), 256);
+    let upper = "Session-0001-AAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let lower = "session-0001-aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for session in [upper, lower, long.as_str()] {
+        for item in &mapped(&the_run_shape(session)) {
+            assert_eq!(
+                item.meta.run_id.as_str(),
+                run_of(SHARED_TRACE_HEX, session),
+                "{session:?} was not taken"
+            );
+        }
+    }
+    assert_ne!(qualifier(upper), qualifier(lower));
+}
+
+#[test]
+fn the_session_stays_in_the_payload_as_it_was_written() {
+    // The run carries a digest of the session, so the session itself is kept,
+    // byte for byte, in the payload plane: nothing a reader may need is lost to
+    // the digest.
+    let session = "Session-0001-AAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    for item in &mapped(&the_run_shape(session)) {
+        assert!(
+            payload_text(item).contains(session),
             "{}",
             payload_text(item)
         );
+        assert!(!item.meta.run_id.as_str().contains("session"));
     }
 }
 
 #[test]
 fn a_placeholder_session_never_becomes_a_run_and_is_said_out_loud() {
     // What the run's agent wrote when its context had no session id. Each
-    // value keeps the trace as the run, keeps the value in the payload, and is
-    // counted, so the anomaly record says the grouping was lost.
+    // value keeps the bare trace as the run, keeps the value in the payload,
+    // and is counted, so the anomaly record says the grouping was lost.
     for placeholder in [
         "none",
         "None",
@@ -378,9 +508,12 @@ fn a_placeholder_session_never_becomes_a_run_and_is_said_out_loud() {
         "undefined",
         "unknown",
         "n/a",
+        "na",
         "-",
         "0",
         "default",
+        "true",
+        "false",
     ] {
         let mut src = source();
         src.accept(
@@ -419,23 +552,47 @@ fn a_placeholder_session_never_becomes_a_run_and_is_said_out_loud() {
 }
 
 #[test]
-fn a_session_that_is_not_a_run_token_is_not_repaired_into_one() {
-    let too_long = "s".repeat(65);
+fn a_session_that_is_not_a_plain_identifier_is_not_repaired_into_one() {
+    let too_long = "s".repeat(257);
     for odd in [
-        "Session-1",
         "session 1",
-        "session/1",
-        "otlp-anomalies-2",
-        "jsonl-anomalies-1",
+        "session\t1",
+        "sessión-1",
+        "\u{7f}session-1",
         too_long.as_str(),
     ] {
-        let items = mapped(&the_run_shape(odd));
-        for item in &items {
+        let mut src = source();
+        src.accept(
+            &request(&strands_resource(), "strands", &the_run_shape(odd)),
+            NOW,
+        );
+        for item in &src.poll(100).unwrap() {
             assert_eq!(
                 item.meta.run_id.as_str(),
                 SHARED_TRACE_HEX,
                 "{odd:?} became a run"
             );
+        }
+        assert!(src.has_unreported_anomaly(), "{odd:?} was not counted");
+    }
+}
+
+#[test]
+fn a_sender_cannot_choose_its_run_id_through_the_session() {
+    // The run is always derived from the trace, so a session spelled like a run
+    // the store mints for itself, or like a bare trace, names a run that begins
+    // with this span's own trace and nothing else.
+    for chosen in [
+        "otlp-anomalies-2",
+        "jsonl-anomalies-1",
+        "node-0001",
+        "erasure-0001",
+        SHARED_TRACE_HEX,
+    ] {
+        for item in &mapped(&the_run_shape(chosen)) {
+            let run = item.meta.run_id.as_str();
+            assert_eq!(run, run_of(SHARED_TRACE_HEX, chosen), "{chosen:?}");
+            assert_ne!(run, chosen);
         }
     }
 }
@@ -507,7 +664,10 @@ fn the_jsonl_door_reads_the_agent_and_the_session_the_same_way() {
     let items = src.poll(10).unwrap();
     assert_eq!(items.len(), 2);
     assert_eq!(items[0].meta.agent_id.as_str(), AGENT_URI);
-    assert_eq!(items[0].meta.run_id.as_str(), SESSIONS[0]);
+    assert_eq!(
+        items[0].meta.run_id.as_str(),
+        run_of(SHARED_TRACE_HEX, SESSIONS[0])
+    );
     assert_eq!(items[1].meta.run_id.as_str(), SHARED_TRACE_HEX);
     assert!(
         src.has_unreported_anomaly(),
