@@ -48,11 +48,7 @@ fn strands_resource() -> Vec<(&'static str, Vec<u8>)> {
 /// One session of the run as Strands exports it: the root `invoke_agent`, one
 /// model call and one tool call under a cycle span. `extra` is applied to
 /// every span, the way Strands applies `trace_attributes`.
-fn strands_session(
-    trace: [u8; 16],
-    first_span: u8,
-    extra: &[(&str, &str)],
-) -> Vec<SpanBuilder> {
+fn strands_session(trace: [u8; 16], first_span: u8, extra: &[(&str, &str)]) -> Vec<SpanBuilder> {
     let with = |mut b: SpanBuilder| {
         for (k, v) in extra {
             b = b.str_attr(k, v);
@@ -102,7 +98,10 @@ fn the_run_shape(session: &str) -> Vec<SpanBuilder> {
 
 fn mapped(spans: &[SpanBuilder]) -> Vec<Ingest> {
     let mut src = source();
-    src.accept(&request(&strands_resource(), "strands.telemetry.tracer", spans), NOW);
+    src.accept(
+        &request(&strands_resource(), "strands.telemetry.tracer", spans),
+        NOW,
+    );
     src.poll(100).unwrap()
 }
 
@@ -230,8 +229,23 @@ fn hostile_agent_names_never_produce_an_id_with_two_schemes() {
     // 200 seeds of 40 values each. Whatever is taken, from the span or the
     // service, carries exactly one `://` and lies in our domain.
     const PIECES: &[&str] = &[
-        "agent://", "agent:", "://", ":", "/", "//", "acme.example", "other.example", "agents",
-        "x", "user://", "https://", ".", "-", "_", "a1", "",
+        "agent://",
+        "agent:",
+        "://",
+        ":",
+        "/",
+        "//",
+        "acme.example",
+        "other.example",
+        "agents",
+        "x",
+        "user://",
+        "https://",
+        ".",
+        "-",
+        "_",
+        "a1",
+        "",
     ];
     for seed in 1..=200u64 {
         let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
@@ -240,7 +254,7 @@ fn hostile_agent_names_never_produce_an_id_with_two_schemes() {
             let value: String = (0..len)
                 .map(|_| PIECES[(next(&mut state) % PIECES.len() as u64) as usize])
                 .collect();
-            let as_service = next(&mut state) % 2 == 0;
+            let as_service = next(&mut state).is_multiple_of(2);
             let span = SpanBuilder::new("chat").str_attr("gen_ai.operation.name", "chat");
             let span = if as_service {
                 span
@@ -354,7 +368,18 @@ fn a_placeholder_session_never_becomes_a_run_and_is_said_out_loud() {
     // value keeps the trace as the run, keeps the value in the payload, and is
     // counted, so the anomaly record says the grouping was lost.
     for placeholder in [
-        "none", "None", "NONE", "", " ", "null", "nil", "undefined", "unknown", "n/a", "-", "0",
+        "none",
+        "None",
+        "NONE",
+        "",
+        " ",
+        "null",
+        "nil",
+        "undefined",
+        "unknown",
+        "n/a",
+        "-",
+        "0",
         "default",
     ] {
         let mut src = source();
@@ -484,5 +509,8 @@ fn the_jsonl_door_reads_the_agent_and_the_session_the_same_way() {
     assert_eq!(items[0].meta.agent_id.as_str(), AGENT_URI);
     assert_eq!(items[0].meta.run_id.as_str(), SESSIONS[0]);
     assert_eq!(items[1].meta.run_id.as_str(), SHARED_TRACE_HEX);
-    assert!(src.has_unreported_anomaly(), "the placeholder was not counted");
+    assert!(
+        src.has_unreported_anomaly(),
+        "the placeholder was not counted"
+    );
 }

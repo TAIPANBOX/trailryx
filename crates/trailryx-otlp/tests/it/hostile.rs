@@ -258,9 +258,10 @@ fn a_loss_becomes_a_record() {
     // because it counts things that were about somebody.
     let detail = diagnostic(&event);
     assert!(detail.contains("unknown_operation\t1"), "{detail}");
-    // Version 3 since #80: a span that names no agent takes the one agent its
-    // trace names. Version 2 stopped treating an all-zero span id as a name.
-    assert!(detail.contains("mapper_version\t3"), "{detail}");
+    // Version 4 since invariant 56: an agent URI is not prefixed again and a
+    // usable session.id is the run. Version 3 (#80) let a span take its trace's
+    // agent; version 2 stopped treating an all-zero span id as a name.
+    assert!(detail.contains("mapper_version\t4"), "{detail}");
 
     // Reporting is not repeating: nothing new means no second record.
     assert!(src.anomaly_event(NOW).is_none());

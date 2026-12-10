@@ -47,7 +47,9 @@
 
 use crate::otlp::{Dropped, Limits as OtlpLimits};
 use crate::otlpjson::{ShapeReport, decode_traces_data};
-use crate::semconv::{JSONL_ANOMALY_RUN, MAPPER_VERSION, MapperConfig, Report, TraceAgents, map_span};
+use crate::semconv::{
+    JSONL_ANOMALY_RUN, MAPPER_VERSION, MapperConfig, Report, TraceAgents, map_span,
+};
 use std::collections::VecDeque;
 use std::fmt;
 use trailryx_contracts::contracts::{

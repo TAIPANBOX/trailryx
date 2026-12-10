@@ -552,8 +552,19 @@ const SESSION: &str = "session.id";
 /// What an SDK writes into `session.id` when it has no session. Compared after
 /// trimming and lowercasing, and only to refuse: nothing here is ever a run.
 const NOT_A_SESSION: &[&str] = &[
-    "", "none", "null", "nil", "undefined", "unknown", "n/a", "na", "-", "0", "default",
-    "false", "true",
+    "",
+    "none",
+    "null",
+    "nil",
+    "undefined",
+    "unknown",
+    "n/a",
+    "na",
+    "-",
+    "0",
+    "default",
+    "false",
+    "true",
 ];
 
 /// Run names this crate mints for its own records. A session spelled like one
