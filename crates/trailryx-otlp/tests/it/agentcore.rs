@@ -289,7 +289,8 @@ fn hostile_agent_names_never_produce_an_id_with_two_schemes() {
                 .strip_prefix("agent://acme.example/")
                 .unwrap_or_else(|| panic!("seed {seed}: {value:?} became {id}"));
             assert!(
-                path.split('/').all(|seg| !seg.is_empty() && !seg.contains(':')),
+                path.split('/')
+                    .all(|seg| !seg.is_empty() && !seg.contains(':')),
                 "seed {seed}: {value:?} became {id}, whose path is not canonical"
             );
         }
