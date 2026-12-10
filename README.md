@@ -7,7 +7,7 @@
 ![Stage](https://img.shields.io/badge/stage-13%20of%2013-blue.svg)
 ![Core](https://img.shields.io/badge/core-frozen-success.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B%2C%20SQL%20facade%201.89%2B-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1478-success.svg)
+![Tests](https://img.shields.io/badge/tests-1482-success.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Dependencies](https://img.shields.io/badge/deps-0%20in%20the%20verifier-success.svg)
 ![Unsafe](https://img.shields.io/badge/unsafe-forbidden-success.svg)
@@ -322,7 +322,7 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-index` | Merkle history tree, completeness proofs, segment composition | 58 |
 | `trailryx-store` | sealing, the read surface, causal reconstruction, hot and cold tiering | 90 |
 | `trailryx-json` | a strict bounded RFC 8259 reader and a JSON Lines framer. Depends on nothing | 121 |
-| `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 184 |
+| `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 188 |
 | `trailryx-assemble` | what a source handed over, made into records | 29 |
 | `trailryx-erasure` | payload envelopes, the key hierarchy, erasure | 49 |
 | `trailryx-verify` | the offline verifier, including its own ECDSA and an RFC 3161 token reader, and the P-256 the ingest door checks agent tokens with. Depends on nothing | 55 |
@@ -780,7 +780,7 @@ not repeated here: a number written twice is a number that will disagree with it
 ## Try it
 
 ```bash
-cargo test                                    # 1478 tests
+cargo test                                    # 1482 tests
 cargo run --bin trailryx-sim-run -- --help
 ```
 
@@ -1414,11 +1414,16 @@ outlives a prompt. A keyed digest would let only the key holder find a session's
 runs from the id AWS shows, and a lost or rotated key would split every session, so
 a deployment whose session ids name people should mint random ones. Spans
 that carry no `session.id` (a library outside the runtime's baggage, say) take the
-one session their trace names within the same `service.name` and caller, so one
-invocation stays one run. When that cannot be done, the record keeps the bare trace
-id and the anomaly record counts it as `split_session_run`: a trace naming several
-sessions, spans mapped before a later batch named the session, or spans lent a
-session that a later batch contradicted. Records already written are never moved. Any
+one session their trace names in the same export (one OTLP request, one JSONL line),
+within the same `service.name` and caller, so one invocation stays one run, and the
+record notes in its payload that the session was lent. Lending never reaches across
+exports, so a record's run depends only on the export that carried it, and a batch
+delivered again after a restart is filed where it was the first time. When lending
+cannot be done, the record keeps the bare trace id and the anomaly record counts it
+as `split_session_run`: an export naming several sessions in one trace, or a
+session named in an earlier or later export than the spans that lack it; a span
+lent a session that another export contradicts is counted too. Records already
+written are never moved. Any
 session id AgentCore mints (33 to 256 characters, mixed case) is taken, the session
 id itself stays in the payload byte for byte, and because the run is always derived
 from the trace, no session id can choose a run. A placeholder such as `none`, a

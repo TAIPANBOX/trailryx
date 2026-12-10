@@ -720,11 +720,80 @@ fn spans_without_a_session_take_the_one_session_their_trace_names() {
             item.meta.event_type
         );
     }
+    // The two that were lent say so; the root, which named it, does not.
+    let note = format!("session_lent_by_export\t{}", qualifier(SESSIONS[0]));
+    assert!(diagnostic(&items[0]).contains(&note), "{}", diagnostic(&items[0]));
+    assert!(diagnostic(&items[1]).contains(&note), "{}", diagnostic(&items[1]));
+    assert!(!diagnostic(&items[2]).contains("session_lent"));
     assert!(
         !src.has_unreported_anomaly(),
         "a lent session is not an anomaly: {}",
         anomaly_text(&mut src)
     );
+}
+
+#[test]
+fn a_session_named_in_an_earlier_batch_is_not_lent_and_the_split_is_counted() {
+    // Lending reaches no further than the export that carries the span, so the
+    // model and tool spans of a later batch keep the bare trace, and the split
+    // is counted because an earlier batch named the session.
+    let spans = partly_sessioned(SHARED_TRACE, 0x10, SESSIONS[0]);
+    let mut src = source();
+    src.accept(
+        &request(&strands_resource(), "strands.telemetry.tracer", &spans[2..]),
+        NOW,
+    );
+    src.accept(
+        &request(&strands_resource(), "strands.telemetry.tracer", &spans[..2]),
+        NOW,
+    );
+    let items = src.poll(100).unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(
+        items[0].meta.run_id.as_str(),
+        run_of(SHARED_TRACE_HEX, SESSIONS[0])
+    );
+    assert_eq!(items[1].meta.run_id.as_str(), SHARED_TRACE_HEX);
+    assert_eq!(items[2].meta.run_id.as_str(), SHARED_TRACE_HEX);
+    let text = anomaly_text(&mut src);
+    assert!(text.contains("split_session_run\t2"), "{text}");
+}
+
+#[test]
+fn a_batch_redelivered_after_a_restart_is_filed_where_the_first_delivery_put_it() {
+    // At-least-once delivery: after a restart the exporter sends a batch again.
+    // A run that depended on what the first process remembered would differ the
+    // second time; a run decided by the batch alone is the same.
+    let spans = partly_sessioned(SHARED_TRACE, 0x10, SESSIONS[0]);
+    let first_batch = request(&strands_resource(), "strands.telemetry.tracer", &spans[2..]);
+    let second_batch = request(&strands_resource(), "strands.telemetry.tracer", &spans[..2]);
+    let runs = |items: Vec<Ingest>| -> Vec<String> {
+        items
+            .iter()
+            .map(|i| i.meta.run_id.as_str().to_owned())
+            .collect()
+    };
+
+    let mut before = source();
+    before.accept(&first_batch, NOW);
+    before.poll(100).unwrap();
+    before.accept(&second_batch, NOW);
+    let first = runs(before.poll(100).unwrap());
+
+    let mut after_restart = source();
+    after_restart.accept(&second_batch, NOW);
+    let again = runs(after_restart.poll(100).unwrap());
+    assert_eq!(first, again, "a redelivery filed the batch somewhere else");
+
+    // And a batch holding the whole invocation is filed the same way by both.
+    let whole = request(&strands_resource(), "strands.telemetry.tracer", &spans);
+    let mut one = source();
+    one.accept(&first_batch, NOW);
+    one.accept(&whole, NOW);
+    let seen_after_its_root = runs(one.poll(100).unwrap()).split_off(1);
+    let mut fresh = source();
+    fresh.accept(&whole, NOW);
+    assert_eq!(seen_after_its_root, runs(fresh.poll(100).unwrap()));
 }
 
 #[test]
@@ -1043,3 +1112,94 @@ fn an_operation_nobody_defined_is_still_an_unknown_operation() {
         assert!(src.has_unreported_anomaly(), "{operation}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// The same paths through exports shaped as AgentCore and Strands write them
+// ---------------------------------------------------------------------------
+
+const CYCLES: &str = include_str!("fixtures/agentcore-strands-cycles.jsonl");
+const PARTLY: &str = include_str!("fixtures/agentcore-strands-partly-sessioned.jsonl");
+
+fn replayed(file: &str) -> (Vec<Ingest>, JsonlSource) {
+    let cfg = MapperConfig::new(TenantId::parse("acme").unwrap(), "acme.example").unwrap();
+    let mut src = JsonlSource::replay(cfg);
+    src.accept_chunk(file.as_bytes(), NOW);
+    let items = src.poll(1000).unwrap();
+    (items, src)
+}
+
+fn counter(src: &JsonlSource, name: &str) -> u64 {
+    src.counters()
+        .list()
+        .iter()
+        .find(|c| c.name == name)
+        .map(|c| c.value)
+        .unwrap_or_else(|| panic!("no counter {name}"))
+}
+
+#[test]
+fn an_agentcore_export_with_strands_cycle_spans_is_four_runs_and_no_loss() {
+    // Four invocations, four sessions, one trace id, two cycles each: sixteen
+    // records in four runs of four, eight cycle spans accounted for as grouping,
+    // and nothing in the anomaly record.
+    let (items, mut src) = replayed(CYCLES);
+    assert_eq!(items.len(), 16);
+    let trace = "8c56173a6c0255d7a0b03a22bb39eb88";
+    for session in SESSIONS {
+        let run = run_of(trace, session);
+        let mine: Vec<&Ingest> = items
+            .iter()
+            .filter(|i| i.meta.run_id.as_str() == run)
+            .collect();
+        assert_eq!(mine.len(), 4, "{session}");
+        let kinds: Vec<EventType> = mine.iter().map(|i| i.meta.event_type).collect();
+        assert_eq!(
+            kinds.iter().filter(|k| **k == EventType::ModelCall).count(),
+            2,
+            "{session}: {kinds:?}"
+        );
+        assert!(kinds.contains(&EventType::ToolCall), "{session}");
+        assert!(kinds.contains(&EventType::RequestReceived), "{session}");
+    }
+    for item in &items {
+        assert_eq!(item.meta.agent_id.as_str(), AGENT_URI);
+    }
+    assert_eq!(counter(&src, "grouping_spans"), 8);
+    assert_eq!(counter(&src, "unknown_operation"), 0);
+    assert!(
+        !src.has_unreported_anomaly(),
+        "{}",
+        src.anomaly_event(NOW).map(|n| diagnostic(&n)).unwrap_or_default()
+    );
+}
+
+#[test]
+fn an_agentcore_export_whose_model_calls_carry_no_session_lends_within_the_export() {
+    // Line 1: the botocore model calls of invocation 1 sit in the same export as
+    // the spans that name its session, so all four records are its run. Lines 2
+    // and 3: invocation 2's model calls were exported before the spans naming its
+    // session, so they keep the bare trace and the split is counted.
+    let (items, mut src) = replayed(PARTLY);
+    assert_eq!(items.len(), 8);
+    let first = run_of("5a1d0c3e9b2f4a6e8d7c6b5a49382716", SESSIONS[0]);
+    for item in &items[..4] {
+        assert_eq!(item.meta.run_id.as_str(), first);
+    }
+    let lent = items[..4]
+        .iter()
+        .filter(|i| diagnostic(i).contains("session_lent_by_export"))
+        .count();
+    assert_eq!(lent, 2, "the two botocore model calls were lent the session");
+    let second_trace = "6b2e1d4fac304b7f9e8d7c6b5a493827";
+    assert_eq!(items[4].meta.run_id.as_str(), second_trace);
+    assert_eq!(items[5].meta.run_id.as_str(), second_trace);
+    let second = run_of(second_trace, SESSIONS[1]);
+    for item in &items[6..] {
+        assert_eq!(item.meta.run_id.as_str(), second);
+    }
+    assert_eq!(counter(&src, "split_session_run"), 2);
+    assert_eq!(counter(&src, "grouping_spans"), 4);
+    let note = src.anomaly_event(NOW).expect("the split is an anomaly");
+    assert!(diagnostic(&note).contains("split_session_run\t2"));
+}
+

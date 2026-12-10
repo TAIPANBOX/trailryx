@@ -425,8 +425,8 @@ fn error_code_for(raw: &str) -> ErrorCode {
 /// [`TraceAgents::agent_for`], or `None`. It is used only when the span names no
 /// agent of its own, and it ranks above the resource's `service.name`.
 ///
-/// `trace_session` is the qualifier of the one session the span's trace names
-/// elsewhere, from [`TraceSessions::session_for`], or `None`. It is used only
+/// `trace_session` is the qualifier of the one session the span's export names
+/// in its trace, from [`TraceSessions::session_for`], or `None`. It is used only
 /// when the span carries no `session.id` at all: a span whose own value was
 /// refused keeps the bare trace, and is counted as unusable.
 pub fn map_span(
@@ -470,9 +470,14 @@ pub fn map_span(
     // counted by the source.
     // A span with no session of its own takes the one its trace names, so one
     // invocation is one run even when only some of its spans carry the session.
-    let qualifier = match session_of(span) {
+    let own = session_of(span);
+    let lent = match own {
+        Session::Absent => trace_session,
+        Session::Named(_) | Session::Unusable => None,
+    };
+    let qualifier = match own {
         Session::Named(qualifier) => Some(qualifier),
-        Session::Absent => trace_session.map(str::to_owned),
+        Session::Absent => lent.map(str::to_owned),
         Session::Unusable => None,
     };
     let run_id = match qualifier {
@@ -523,7 +528,15 @@ pub fn map_span(
         cost_micros: None,
     };
 
-    let payload = payload_from(span, scope_name, &consumed);
+    let mut payload = payload_from(span, scope_name, &consumed);
+    // A lent session is no attribute of this span, so it is written down beside
+    // the span's own: the record says its run's qualifier came from its export.
+    if let Some(qualifier) = lent {
+        payload.push(PayloadPart::new(
+            PayloadClass::Diagnostic,
+            format!("session_lent_by_export\t{qualifier}\n").into_bytes(),
+        ));
+    }
 
     Ok(Ingest {
         meta,
@@ -866,7 +879,7 @@ fn scope_key(resource: &[Attr], span: &Span, caller: Option<&AgentId>) -> Option
     Some(key)
 }
 
-/// The session each recent trace names, so a span that names none can take it.
+/// The session an export names, so a span in it that names none can take it.
 ///
 /// AgentCore Runtime stamps `session.id` on every span its ADOT instrumentation
 /// exports, and the session reaches other spans only through OpenTelemetry
@@ -877,38 +890,51 @@ fn scope_key(resource: &[Attr], span: &Span, caller: Option<&AgentId>) -> Option
 ///
 /// The rule, in the scope [`TraceAgents`] uses (one trace, one `service.name`,
 /// one caller):
-/// - A span with no `session.id` takes the session when the scope names exactly
-///   one. A span whose own value was refused does not: it is counted as
-///   unusable and keeps the bare trace.
-/// - When the scope names several, a span with none keeps the bare trace, and is
-///   counted as split: no session can be chosen for it without a guess.
-/// - A span mapped before any span of its scope named a session keeps the bare
-///   trace, and is counted as split the moment a later batch names one.
-/// - A span lent the one session its scope named is counted as split when a
-///   later batch names a second, because its record may be in the wrong run.
+/// - A span with no `session.id` takes the session when its own export (one OTLP
+///   request, one JSONL line) names exactly one in its scope, and the record
+///   says so in its payload. A span whose own value was refused does not: it is
+///   counted as unusable and keeps the bare trace.
+/// - Lending never reaches across exports. A record's run is therefore a function
+///   of the export that carried it and of nothing remembered, so an at-least-once
+///   redelivery after a restart files every record exactly where the first
+///   delivery did.
+/// - Where a span keeps the bare trace although its scope names a session, it is
+///   counted as split: its export names several, an earlier export named one, or
+///   a later export names one (counted when it does). A span lent a session is
+///   counted as split when another export names a second.
 ///
-/// A record already written is never moved: the count is what says the
-/// grouping was lost. The memory is bounded like [`TraceAgents`]', the oldest of
+/// What is remembered across exports is used for counting and for nothing else.
+/// A record already written is never moved: the count is what says the grouping
+/// was lost. The memory is bounded like [`TraceAgents`]', the oldest of
 /// [`TRACE_AGENTS_REMEMBERED`] scopes forgotten first and empty after a restart,
-/// and a split whose scope was forgotten before its session arrived is not seen.
+/// so a split whose other half arrives after a restart or an eviction is not
+/// counted.
 #[derive(Debug, Default)]
 pub struct TraceSessions {
+    /// What the export being mapped names, per scope; the only thing lent from.
+    export: HashMap<Vec<u8>, Named<String>>,
     scopes: HashMap<Vec<u8>, ScopeSessions>,
     order: VecDeque<Vec<u8>>,
 }
 
 #[derive(Debug, Default)]
 struct ScopeSessions {
+    /// Every session this scope has named, across exports.
     named: Option<Named<String>>,
-    /// Records of this scope kept on the bare trace before a session was named.
+    /// Records of this scope kept on the bare trace before any session was named.
     bare: u32,
-    /// Records of this scope lent the one session it named.
+    /// Records of this scope lent the one session it has named.
     lent: u32,
 }
 
 impl TraceSessions {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Start an export: forget what the previous one named, keep the counts.
+    pub fn begin_export(&mut self) {
+        self.export.clear();
     }
 
     /// Note the session `span` names, if it names a usable one. Returns how many
@@ -920,35 +946,33 @@ impl TraceSessions {
         let Some(key) = scope_key(resource, span, caller) else {
             return 0;
         };
+        let in_export = self.export.get(&key).cloned();
+        self.export.insert(key.clone(), with(in_export, &qualifier));
+
         let scope = self.scope(key);
-        let next = match &scope.named {
-            None => Named::One(qualifier),
-            Some(Named::One(known)) if *known != qualifier => Named::Several,
-            Some(_) => return 0,
-        };
         // The first session reveals the records kept bare before it; a second
         // reveals the records lent the first.
-        let revealed = if scope.named.is_none() {
-            std::mem::take(&mut scope.bare)
-        } else {
-            std::mem::take(&mut scope.lent)
+        let revealed = match &scope.named {
+            None => std::mem::take(&mut scope.bare),
+            Some(Named::One(known)) if *known != qualifier => std::mem::take(&mut scope.lent),
+            Some(_) => 0,
         };
-        scope.named = Some(next);
+        scope.named = Some(with(scope.named.take(), &qualifier));
         revealed
     }
 
-    /// The qualifier of the one session `span`'s scope names, if it names one.
-    /// [`map_span`] alone decides whether to use it, and uses it only for a span
-    /// with no `session.id` at all, so the rule lives in one place.
+    /// The qualifier of the one session `span`'s scope names in the export being
+    /// mapped, if it names exactly one. [`map_span`] alone decides whether to use
+    /// it, and uses it only for a span with no `session.id` at all.
     pub fn session_for(
         &self,
         resource: &[Attr],
         span: &Span,
         caller: Option<&AgentId>,
     ) -> Option<&str> {
-        match &self.scopes.get(&scope_key(resource, span, caller)?)?.named {
-            Some(Named::One(qualifier)) => Some(qualifier),
-            _ => None,
+        match self.export.get(&scope_key(resource, span, caller)?)? {
+            Named::One(qualifier) => Some(qualifier),
+            Named::Several => None,
         }
     }
 
@@ -961,17 +985,23 @@ impl TraceSessions {
         let Some(key) = scope_key(resource, span, caller) else {
             return 0;
         };
+        let in_export = self.export.get(&key).cloned();
         let scope = self.scope(key);
-        match scope.named {
-            None => {
-                scope.bare = scope.bare.saturating_add(1);
-                0
-            }
-            Some(Named::One(_)) => {
+        match (in_export, &scope.named) {
+            // Lent, and nothing elsewhere contradicts the loan yet.
+            (Some(Named::One(_)), Some(Named::One(_))) => {
                 scope.lent = scope.lent.saturating_add(1);
                 0
             }
-            Some(Named::Several) => 1,
+            // Nothing anywhere names a session yet: a later export may.
+            (None, None) => {
+                scope.bare = scope.bare.saturating_add(1);
+                0
+            }
+            // Lent while another export already names a second session, kept
+            // bare in an export naming several, or kept bare though an earlier
+            // export named one.
+            _ => 1,
         }
     }
 
@@ -985,6 +1015,15 @@ impl TraceSessions {
             self.order.push_back(key.clone());
         }
         self.scopes.entry(key).or_default()
+    }
+}
+
+/// What a scope names once it has also named `qualifier`.
+fn with(named: Option<Named<String>>, qualifier: &str) -> Named<String> {
+    match named {
+        None => Named::One(qualifier.to_owned()),
+        Some(Named::One(known)) if known == qualifier => Named::One(known),
+        Some(_) => Named::Several,
     }
 }
 

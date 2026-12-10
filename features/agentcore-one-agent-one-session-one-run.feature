@@ -150,6 +150,18 @@ Feature: One agent has one id, and one session is one run
     Then all three records are in the session's run and nothing is reported
     # bound: spans_without_a_session_take_the_one_session_their_trace_names
 
+  Scenario: A session named in an earlier batch is not lent and the split is counted
+    Given a root naming its session in one batch and its model and tool spans in a later one
+    When both batches are mapped
+    Then the later spans keep the bare trace and are counted as split_session_run
+    # bound: a_session_named_in_an_earlier_batch_is_not_lent_and_the_split_is_counted
+
+  Scenario: A batch delivered again after a restart is filed where it was the first time
+    Given a batch whose spans carry no session, mapped once after the batch that named it
+    When a restarted process receives the same batch again
+    Then every record lands in the run the first delivery gave it
+    # bound: a_batch_redelivered_after_a_restart_is_filed_where_the_first_delivery_put_it
+
   Scenario: A session named only in a later batch is counted as a split
     Given model and tool spans exported before the root that names their session
     When both batches are mapped
@@ -209,3 +221,15 @@ Feature: One agent has one id, and one session is one run
     When each is mapped
     Then each is refused and counted as an unknown operation
     # bound: an_operation_nobody_defined_is_still_an_unknown_operation
+
+  Scenario: An AgentCore export with Strands cycle spans is four runs and no loss
+    Given the sanitised export of four invocations on one trace id, two cycle spans each
+    When the file is replayed
+    Then sixteen records form four runs of four, eight cycles count as grouping and nothing is reported
+    # bound: an_agentcore_export_with_strands_cycle_spans_is_four_runs_and_no_loss
+
+  Scenario: An AgentCore export whose model calls carry no session lends within the export
+    Given the sanitised export where the botocore model calls carry no session.id
+    When the file is replayed
+    Then calls in the same export as their session join its run, and calls exported earlier keep the bare trace and are counted
+    # bound: an_agentcore_export_whose_model_calls_carry_no_session_lends_within_the_export

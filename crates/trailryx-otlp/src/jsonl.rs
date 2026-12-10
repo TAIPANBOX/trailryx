@@ -651,7 +651,9 @@ impl JsonlSource {
         }
 
         // Every span of the line is learned before any is mapped, so a root
-        // that names no agent takes the one a child on the same line names.
+        // that names no agent takes the one a child on the same line names, and a
+        // span with no session takes the one its trace names on this line only.
+        self.trace_sessions.begin_export();
         for resource_spans in &decoded.request.resource_spans {
             for scope in &resource_spans.scopes {
                 for span in &scope.spans {

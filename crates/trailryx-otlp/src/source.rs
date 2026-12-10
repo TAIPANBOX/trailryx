@@ -138,7 +138,9 @@ impl OtlpSource {
 
         // Every span of the batch is learned before any is mapped, so a root
         // that names no agent takes the one a child in the same batch names, and
-        // a span that names no session takes the one its trace names.
+        // a span that names no session takes the one its trace names in this
+        // batch, and never one remembered from another.
+        self.trace_sessions.begin_export();
         for resource_spans in &request.resource_spans {
             for scope in &resource_spans.scopes {
                 for span in &scope.spans {
