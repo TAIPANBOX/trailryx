@@ -143,9 +143,9 @@ flowchart TB
 `stack-up` runs the seal at 06:57 by default, `stack-single` runs it once a day
 from its `record` profile (`RECORD_SEAL_INTERVAL`, 86400 seconds by default), and
 the Kubernetes install has a nightly job that packs the ledger and verifies the
-pack before it exits. The one
-gap left: the console has no panel for this plane, so what is sealed is read with
-the CLI rather than in a browser.
+pack before it exits. What is sealed is also read in a browser: the genaryx
+console's Record tab (genaryx v0.1.0) shows the segments, the last segment and
+the store root, and runs `trailryx-verify` on a pack on request.
 
 ## See it do all of it
 
@@ -2461,7 +2461,7 @@ audit lasts forever.
 - [x] Reads the shared agent-event bus, and names the types it refuses
 - [x] A run that maps nothing does not advance its cursor
 - [x] Installed by `stack-up`, by `stack-single` and by the Kubernetes profile
-- [ ] A panel in the console; today the record is read with the CLI
+- [x] A panel in the console: the genaryx console's Record tab (genaryx v0.1.0), read-only, with Verify on request
 - [ ] One box with several trust domains cannot be sealed in a single pass
 
 ## Licence
