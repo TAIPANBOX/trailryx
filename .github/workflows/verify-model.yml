@@ -14,7 +14,11 @@ on:
     paths:
       - crates/trailryx-verify/**
       - crates/trailryx-journal/src/wire.rs
+      - crates/trailryx-journal/src/journal.rs
       - verifier-py/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
       - scripts/verify-mutants.py
       - .github/workflows/verify-model.yml
 
@@ -36,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: toolchain
         run: |
-          rustup toolchain install stable --profile minimal --component clippy
+          rustup toolchain install stable --profile minimal
           rustup default stable
       - name: both verifiers say what the rules say
         run: |

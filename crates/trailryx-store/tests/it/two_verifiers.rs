@@ -86,8 +86,11 @@ fn pack() -> Vec<u8> {
         let leaves: Vec<(Record, Hash)> = records
             .iter()
             .map(|r| {
-                link = chain_step(link, r.seq, &encode_record(r));
-                (r.clone(), link)
+                let mut r = r.clone();
+                r.prev_hash = link;
+                r.segment_id = SegmentId(id);
+                link = chain_step(link, r.seq, &encode_record(&r));
+                (r, link)
             })
             .collect();
         let segment = Segment::seal(SegmentId(id), ShardIx(0), start, &leaves).unwrap();

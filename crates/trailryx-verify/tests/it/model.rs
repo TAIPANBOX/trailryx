@@ -13,8 +13,9 @@
 //! than by splitting, and it never parses, because it knows what it wrote. The
 //! one thing the two share is SHA-384, which the published vectors hold.
 //!
-//! Signatures, witnesses and anchors are not modelled. They have tests of their
-//! own, and an unsigned pack is only ever weaker for it, never broken.
+//! What a signature, a witness or a timestamp token says is not modelled: they
+//! have tests of their own. Sections of those kinds that no build can check are in
+//! the packs, because being there must not change what the rest is held to.
 
 use std::collections::BTreeSet;
 use std::process::Command;
@@ -72,6 +73,10 @@ impl Rng {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Known {
+    tenant: String,
+    shard: u64,
+    segment: u64,
+    prev: Hash,
     id: u128,
     recorded_at: u64,
     agent_id: String,
@@ -88,6 +93,9 @@ struct Body {
     /// The roots are then sealed over that reading, so nothing else gives it away.
     known: Known,
     sound: bool,
+    /// Where the record names the link before it. `None` once a fault has put
+    /// something else there that is meant to stay.
+    prev_at: Option<usize>,
 }
 
 /// Writes a record and remembers where each kind of field landed, so a fault can
@@ -101,6 +109,7 @@ struct RecordWriter {
     /// Where a body of the first version ends. Cut exactly there, a body of the
     /// second version is a whole one of the first.
     first_version: usize,
+    prev_at: usize,
 }
 
 impl RecordWriter {
@@ -148,14 +157,13 @@ impl RecordWriter {
 fn record(rng: &mut Rng, known: Known) -> (Body, RecordWriter) {
     let mut w = RecordWriter::default();
     w.out.extend_from_slice(&known.id.to_be_bytes());
-    w.text("acme");
-    w.number(rng.next() % 65_536); // shard
-    // The agent and the run are read, so a fault in their text is a fault in the
-    // record. The rest are walked past by length.
-    let read_from = w.texts.len();
+    // The tenant, the agent and the run are read, so a fault in their text is a
+    // fault in the record. The rest are walked past by length.
+    w.text(&known.tenant);
+    w.number(known.shard);
     w.text(&known.agent_id);
     w.text(&known.run_id);
-    let read_texts = w.texts[read_from..].to_vec();
+    let read_texts = w.texts.clone();
     if w.flag(rng) {
         w.text("run-parent");
     }
@@ -229,8 +237,9 @@ fn record(rng: &mut Rng, known: Known) -> (Body, RecordWriter) {
     }
 
     w.number(known.seq);
-    w.raw(rng, 48); // prev hash
-    w.number(1); // segment id
+    w.prev_at = w.out.len();
+    w.out.extend_from_slice(&known.prev);
+    w.number(known.segment);
     w.out.extend_from_slice(&[1, 1, 1]);
     w.number(1); // mapper
     w.first_version = w.out.len();
@@ -249,6 +258,7 @@ fn record(rng: &mut Rng, known: Known) -> (Body, RecordWriter) {
         bytes: w.out.clone(),
         known,
         sound: true,
+        prev_at: Some(w.prev_at),
     };
     (body, w)
 }
@@ -259,14 +269,19 @@ fn record(rng: &mut Rng, known: Known) -> (Body, RecordWriter) {
 /// bytes nobody reads, under a chain that verifies.
 const RECORD_FAULTS: usize = 6;
 
-fn malformed(rng: &mut Rng, w: &RecordWriter, which: usize) -> Vec<u8> {
+fn malformed(rng: &mut Rng, w: &RecordWriter, which: usize) -> (Vec<u8>, Option<usize>) {
     let mut b = w.out.clone();
+    let mut prev_at = w.prev_at;
     match which {
         // Bytes after the last field.
         0 => {
-            let n = 1 + rng.below(40);
-            for _ in 0..n {
-                b.push(1 + rng.next() as u8 % 255);
+            // After a body of the first version a 0 or a 1 is where the second
+            // one's last field starts, so the byte there is neither.
+            if b.len() == w.first_version {
+                b.push(2 + rng.next() as u8 % 254);
+            }
+            for _ in 0..1 + rng.below(40) {
+                b.push(rng.next() as u8);
             }
         }
         // A presence byte that is neither yes nor no. Only a "no" is moved, so
@@ -283,10 +298,11 @@ fn malformed(rng: &mut Rng, w: &RecordWriter, which: usize) -> Vec<u8> {
             let (_, end) = w.numbers[rng.below(w.numbers.len())];
             b[end - 1] |= 0x80;
             b.insert(end, 0);
+            prev_at += usize::from(end <= prev_at);
         }
         // A number wider than 64 bits, whose top bits a reader could drop.
         3 => match w.numbers.iter().find(|(from, end)| end - from == 10) {
-            Some((_, end)) => b[end - 1] |= 0x02 << rng.below(5),
+            Some((_, end)) => b[end - 1] |= 0x02 << rng.below(6),
             None => b.push(1),
         },
         // Cut short.
@@ -294,14 +310,25 @@ fn malformed(rng: &mut Rng, w: &RecordWriter, which: usize) -> Vec<u8> {
         // The agent or the run is not text.
         _ => b[w.texts[rng.below(w.texts.len())]] = 0xff,
     }
-    b
+    let there = prev_at + 48 <= b.len();
+    (b, there.then_some(prev_at))
 }
 
-fn known(rng: &mut Rng, seq: u64) -> Known {
+/// Whose a record is: the tenant, the shard and the segment it names.
+type Place = (String, u16, u64);
+
+fn known(rng: &mut Rng, seq: u64, (tenant, shard, segment): &Place) -> Known {
     Known {
+        tenant: tenant.clone(),
+        shard: u64::from(*shard),
+        segment: *segment,
+        prev: rng.hash(),
         id: (u128::from(rng.next()) << 64) | u128::from(rng.next()),
         recorded_at: rng.number(),
-        agent_id: format!("agent://acme.example/{}", rng.below(3)),
+        agent_id: format!(
+            "agent://acme.example/{}",
+            ["0", "1", "\u{e9}"][rng.below(3)]
+        ),
         run_id: format!("run-{}", rng.below(3)),
         event_type: 1 + rng.below(9) as u8,
         seq,
@@ -431,6 +458,7 @@ struct Shard {
 #[derive(Debug, Clone)]
 struct Pack {
     version: u8,
+    tenant: String,
     store_root: Hash,
     shard_count: u32,
     shards: Vec<Shard>,
@@ -438,9 +466,23 @@ struct Pack {
     sets: Vec<Set>,
     /// Sections that are there twice, or are nothing this version knows.
     extra: Vec<Vec<u8>>,
+    /// The root an anchor of a kind nobody reads yet says it is over.
+    anchor: Option<Hash>,
+    /// A signature or a witness under an algorithm nobody knows.
+    unchecked: Vec<Vec<u8>>,
+    damage: Option<Damage>,
     after_end: Vec<u8>,
     /// Set by a fault that makes the file unreadable as a pack.
     unreadable: bool,
+}
+
+/// The file itself is wrong.
+#[derive(Debug, Clone, Copy)]
+enum Damage {
+    /// A section says it is longer than what it holds.
+    Overrun,
+    NoHeader,
+    Cut,
 }
 
 struct SegmentFacts {
@@ -536,8 +578,33 @@ impl Pack {
         )
     }
 
-    /// Make every segment say what its own records say.
-    fn reseal_segments(&mut self) {
+    /// Make every record name the link that really is before it.
+    fn rechain(&mut self) {
+        for segment in &self.segments {
+            let Some(set) = self
+                .sets
+                .iter_mut()
+                .find(|s| s.shard == segment.shard && s.segment == segment.id)
+            else {
+                continue;
+            };
+            let mut at = segment.before;
+            for body in &mut set.bodies {
+                if let Some(from) = body.prev_at {
+                    body.bytes[from..from + 48].copy_from_slice(&at);
+                    body.known.prev = at;
+                }
+                at = link(&at, body.known.seq, &body.bytes);
+            }
+        }
+    }
+
+    /// Make every segment say what its own records say, and with `rewrite` make the
+    /// records say what a journal would have written there.
+    fn reseal_segments(&mut self, rewrite: bool) {
+        if rewrite {
+            self.rechain();
+        }
         for i in 0..self.segments.len() {
             let segment = &self.segments[i];
             let Some(set) = self.set(segment.shard, segment.id) else {
@@ -569,12 +636,12 @@ impl Pack {
     }
 
     /// Make every segment start where the one before it ended, then reseal.
-    fn relink(&mut self) {
+    fn relink(&mut self, rewrite: bool) {
         let shards: Vec<u16> = self.shards.iter().map(|s| s.shard).collect();
         for shard in shards {
             let ids: Vec<u64> = self.of_shard(shard).iter().map(|s| s.id).collect();
             for pair in ids.windows(2) {
-                self.reseal_segments();
+                self.reseal_segments(rewrite);
                 let after = self
                     .segments
                     .iter()
@@ -590,7 +657,7 @@ impl Pack {
                 }
             }
         }
-        self.reseal_segments();
+        self.reseal_segments(rewrite);
     }
 
     fn reseal_shards(&mut self) {
@@ -612,10 +679,7 @@ impl Pack {
         };
         section(1, header_body(self));
         for s in &self.shards {
-            let mut b = s.shard.to_be_bytes().to_vec();
-            b.extend_from_slice(&s.segments.to_be_bytes());
-            b.extend_from_slice(&s.root);
-            section(2, b);
+            section(2, shard_body(s));
         }
         for s in &self.segments {
             section(3, segment_body(s));
@@ -623,6 +687,10 @@ impl Pack {
         for s in &self.sets {
             section(4, set_body(s));
         }
+        if let Some(root) = &self.anchor {
+            section(7, anchor_body(root));
+        }
+        sections.extend(self.unchecked.iter().cloned());
         // The order of the sections says nothing, except that the shards keep
         // theirs: the store root is built over it.
         if rng.chance(2) {
@@ -637,12 +705,26 @@ impl Pack {
             let at = rng.below(sections.len() + 1);
             sections.insert(at, extra.clone());
         }
+        match self.damage {
+            Some(Damage::Overrun) => {
+                let at = rng.below(sections.len());
+                let mut body = sections[at][9..].to_vec();
+                body.push(rng.next() as u8);
+                sections[at] = framed(sections[at][0], &body);
+            }
+            Some(Damage::NoHeader) => sections.retain(|s| s[0] != 1),
+            Some(Damage::Cut) | None => {}
+        }
         let mut out = b"TRXEVID".to_vec();
         out.push(self.version);
         for s in sections {
             out.extend_from_slice(&s);
         }
         out.push(0);
+        if matches!(self.damage, Some(Damage::Cut)) {
+            out.truncate(rng.below(out.len()));
+            return out;
+        }
         out.extend_from_slice(&self.after_end);
         out
     }
@@ -651,6 +733,10 @@ impl Pack {
 impl Default for Known {
     fn default() -> Self {
         Self {
+            tenant: String::new(),
+            shard: 0,
+            segment: 0,
+            prev: [0; 48],
             id: 0,
             recorded_at: 0,
             agent_id: String::new(),
@@ -662,12 +748,46 @@ impl Default for Known {
 }
 
 fn header_body(p: &Pack) -> Vec<u8> {
-    let mut b = 4u32.to_be_bytes().to_vec();
-    b.extend_from_slice(b"acme");
+    let mut b = prefixed(p.tenant.as_bytes());
     b.extend_from_slice(&1_700_000_000_000_000_000u64.to_be_bytes());
     b.extend_from_slice(&p.store_root);
     b.extend_from_slice(&p.shard_count.to_be_bytes());
     b.extend_from_slice(&[1, 1, 1]);
+    b
+}
+
+fn prefixed(bytes: &[u8]) -> Vec<u8> {
+    let mut b = (bytes.len() as u32).to_be_bytes().to_vec();
+    b.extend_from_slice(bytes);
+    b
+}
+
+fn shard_body(s: &Shard) -> Vec<u8> {
+    let mut b = s.shard.to_be_bytes().to_vec();
+    b.extend_from_slice(&s.segments.to_be_bytes());
+    b.extend_from_slice(&s.root);
+    b
+}
+
+/// An anchor of a kind this version knows by name and does not read.
+fn anchor_body(root: &Hash) -> Vec<u8> {
+    let mut b = vec![2];
+    b.extend_from_slice(&prefixed("a log in Orl\u{e9}ans".as_bytes()));
+    b.extend_from_slice(&prefixed(b"none"));
+    b.extend_from_slice(root);
+    b.extend_from_slice(&prefixed(&[7; 8]));
+    b.extend_from_slice(&prefixed(b"evidence"));
+    b
+}
+
+fn signature_body() -> Vec<u8> {
+    [prefixed(b"none"), prefixed(b""), prefixed(b"")].concat()
+}
+
+fn witness_body() -> Vec<u8> {
+    let mut b = prefixed(b"somebody");
+    b.extend_from_slice(&1_800_000_000_000_000_000u64.to_be_bytes());
+    b.extend_from_slice(&signature_body());
     b
 }
 
@@ -705,12 +825,16 @@ fn set_body(s: &Set) -> Vec<u8> {
 fn honest(rng: &mut Rng) -> Pack {
     let mut pack = Pack {
         version: 2 + rng.below(2) as u8,
+        tenant: ["acme", "acme-2", "acm\u{e9}"][rng.below(3)].to_owned(),
         store_root: [0; 48],
         shard_count: 0,
         shards: Vec::new(),
         segments: Vec::new(),
         sets: Vec::new(),
         extra: Vec::new(),
+        anchor: None,
+        unchecked: Vec::new(),
+        damage: None,
         after_end: Vec::new(),
         unreadable: false,
     };
@@ -739,7 +863,7 @@ fn honest(rng: &mut Rng) -> Pack {
             });
             let bodies = (0..rng.below(5) as u64)
                 .map(|i| {
-                    let k = known(rng, i + 1);
+                    let k = known(rng, i + 1, &(pack.tenant.clone(), shard, id));
                     record(rng, k).0
                 })
                 .collect();
@@ -750,9 +874,16 @@ fn honest(rng: &mut Rng) -> Pack {
             });
         }
     }
-    pack.relink();
+    pack.relink(true);
     pack.reseal_shards();
     pack.store_root = pack.derived_store_root();
+    pack.anchor = rng.chance(4).then_some(pack.store_root);
+    if rng.chance(4) {
+        pack.unchecked.push(framed(5, &signature_body()));
+    }
+    if rng.chance(4) {
+        pack.unchecked.push(framed(6, &witness_body()));
+    }
     pack
 }
 
@@ -760,9 +891,10 @@ fn honest(rng: &mut Rng) -> Pack {
 // The rules
 // ---------------------------------------------------------------------------
 
-/// Which checks must fire, and how many records can be read. `None` when the
-/// file is not a pack at all.
-fn expected(p: &Pack) -> Option<(BTreeSet<&'static str>, u64)> {
+/// Which checks must fire, how many records can be read, and whether some of them
+/// name another tenant than the pack does, which is told and is not a fault.
+/// `None` when the file is not a pack at all.
+fn expected(p: &Pack) -> Option<(BTreeSet<&'static str>, u64, bool)> {
     let distinct = |mut keys: Vec<(u16, u64)>| {
         let n = keys.len();
         keys.sort_unstable();
@@ -770,6 +902,7 @@ fn expected(p: &Pack) -> Option<(BTreeSet<&'static str>, u64)> {
         keys.len() == n
     };
     if p.unreadable
+        || p.damage.is_some()
         || !p.extra.is_empty()
         || !p.after_end.is_empty()
         || !distinct(p.shards.iter().map(|s| (s.shard, 0)).collect())
@@ -781,6 +914,7 @@ fn expected(p: &Pack) -> Option<(BTreeSet<&'static str>, u64)> {
 
     let mut out = BTreeSet::new();
     let mut read = 0;
+    let mut foreign = false;
     let mut rule = |name: &'static str, holds: bool| {
         if !holds {
             out.insert(name);
@@ -789,6 +923,7 @@ fn expected(p: &Pack) -> Option<(BTreeSet<&'static str>, u64)> {
 
     rule("shard-count", p.shard_count as usize == p.shards.len());
     rule("store-root", p.store_root == p.derived_store_root());
+    rule("anchor", p.anchor.is_none_or(|root| root == p.store_root));
     let listed = |shard: u16| p.shards.iter().any(|s| s.shard == shard);
     rule("orphan-segment", p.segments.iter().all(|s| listed(s.shard)));
     rule(
@@ -835,6 +970,22 @@ fn expected(p: &Pack) -> Option<(BTreeSet<&'static str>, u64)> {
                 "sequence-contiguous",
                 known.iter().map(|k| k.seq).eq(1..=known.len() as u64),
             );
+            // Whose a record is and what came before it are in the record as well,
+            // and a journal refuses one that says anything else than its place.
+            rule(
+                "record-owner",
+                known
+                    .iter()
+                    .all(|k| (k.shard, k.segment) == (u64::from(s.shard), s.id)),
+            );
+            rule(
+                "record-chain",
+                known
+                    .iter()
+                    .zip(std::iter::once(&s.before).chain(&f.links))
+                    .all(|(k, before)| k.prev == *before),
+            );
+            foreign |= known.iter().any(|k| k.tenant != p.tenant);
             rule("chain-within-segment", s.after == f.after);
             rule("history-root", s.history == f.history);
             rule("time-span", (s.first, s.last) == (f.first, f.last));
@@ -855,14 +1006,14 @@ fn expected(p: &Pack) -> Option<(BTreeSet<&'static str>, u64)> {
             }
         }
     }
-    Some((out, read))
+    Some((out, read, foreign))
 }
 
 // ---------------------------------------------------------------------------
 // The faults
 // ---------------------------------------------------------------------------
 
-const FAULTS: usize = 31;
+const FAULTS: usize = 37;
 
 /// One change to a pack. Some are harmless, and the model is what says so.
 fn tamper(rng: &mut Rng, p: &mut Pack, which: usize) {
@@ -873,6 +1024,7 @@ fn tamper(rng: &mut Rng, p: &mut Pack, which: usize) {
     let r = rng.below(p.sets.len());
     let h = rng.below(p.shards.len());
     let n = p.sets[r].bodies.len();
+    let place: Place = (p.tenant.clone(), p.sets[r].shard, p.sets[r].segment);
     match which {
         0 => p.store_root = rng.hash(),
         1 => p.shard_count = p.shard_count.wrapping_add(1 + rng.below(3) as u32),
@@ -893,7 +1045,10 @@ fn tamper(rng: &mut Rng, p: &mut Pack, which: usize) {
             }
         }
         // An index this verifier has no key for.
-        13 => p.segments[g].indexes.push(("colour".to_owned(), tree(&[]))),
+        13 => {
+            let name = ["colour", "couleur-pr\u{e9}f\u{e9}r\u{e9}e"][rng.below(2)];
+            p.segments[g].indexes.push((name.to_owned(), tree(&[])));
+        }
         14 => {
             p.segments[g].indexes.pop();
         }
@@ -930,16 +1085,17 @@ fn tamper(rng: &mut Rng, p: &mut Pack, which: usize) {
             } else {
                 rng.number()
             };
-            let k = known(rng, seq);
+            let k = known(rng, seq, &place);
             p.sets[r].bodies[n - 1] = record(rng, k).0;
         }
         // Records under a segment nobody described.
         24 => {
-            let k = known(rng, 1);
+            let segment = 1000 + rng.next() % 9;
+            let k = known(rng, 1, &(place.0, place.1, segment));
             let body = record(rng, k).0;
             p.sets.push(Set {
-                shard: p.sets[r].shard,
-                segment: 1000 + rng.next() % 9,
+                shard: place.1,
+                segment,
                 bodies: vec![body],
             });
         }
@@ -951,33 +1107,68 @@ fn tamper(rng: &mut Rng, p: &mut Pack, which: usize) {
             }
             p.extra.push(framed(1, &header_body(&other)));
         }
-        26 => match rng.below(4) {
-            3 => {
-                // A signature this build cannot check is only weak. Two are not a pack.
-                let body = [&4u32.to_be_bytes()[..], b"none", &[0; 8]].concat();
-                p.extra.push(framed(5, &body));
-                p.extra.push(framed(5, &body));
-            }
-            0 => p.extra.push(framed(3, &segment_body(&p.segments[g]))),
-            1 => p.extra.push(framed(4, &set_body(&p.sets[r]))),
-            _ => p.extra.push(framed(8 + rng.below(200) as u8, &[])),
-        },
+        // Both copies are put there, so another fault that takes the original away
+        // leaves two all the same.
+        26 => {
+            let twice = match rng.below(5) {
+                0 => framed(2, &shard_body(&p.shards[h])),
+                1 => framed(3, &segment_body(&p.segments[g])),
+                2 => framed(4, &set_body(&p.sets[r])),
+                // One that no build can check is only weak. Two are not a pack.
+                3 => framed(5, &signature_body()),
+                _ => framed(7, &anchor_body(&p.store_root)),
+            };
+            p.extra.push(twice.clone());
+            p.extra.push(twice);
+        }
         // Bytes after the end of the pack.
         27 => p.after_end = b"nobody reads this".to_vec(),
         28 => {
             p.unreadable = true;
             p.version = [0, 1, 4, 99][rng.below(4)];
         }
+        29 => p.extra.push(framed(8 + rng.below(200) as u8, &[])),
+        30 => p.damage = Some([Damage::Overrun, Damage::NoHeader, Damage::Cut][rng.below(3)]),
+        // A record that names another shard or another segment than it is under. One
+        // of the numbers is the same in sixteen bits.
+        31 if n > 0 => {
+            let at = rng.below(n);
+            let mut k = known(rng, at as u64 + 1, &place);
+            match rng.below(3) {
+                0 => k.shard += 1,
+                1 => k.shard += 65_536,
+                _ => k.segment += 1,
+            }
+            p.sets[r].bodies[at] = record(rng, k).0;
+        }
+        // A record that names a link that is not the one before it.
+        32 | 33 if n > 0 => {
+            let lie = if rng.chance(2) { [0; 48] } else { rng.hash() };
+            let body = &mut p.sets[r].bodies[rng.below(n)];
+            if let Some(from) = body.prev_at.take() {
+                body.bytes[from..from + 48].copy_from_slice(&lie);
+                body.known.prev = lie;
+            }
+        }
+        // Another tenant's record.
+        34 if n > 0 => {
+            let at = rng.below(n);
+            let mut k = known(rng, at as u64 + 1, &place);
+            k.tenant.push('x');
+            p.sets[r].bodies[at] = record(rng, k).0;
+        }
         // Records nobody writes, in a place that still counts.
         _ if n > 0 => {
             let at = rng.below(n);
-            let k = known(rng, at as u64 + 1);
+            let k = known(rng, at as u64 + 1, &place);
             let (body, w) = record(rng, k);
             let fault = rng.below(RECORD_FAULTS);
+            let (bytes, prev_at) = malformed(rng, &w, fault);
             p.sets[r].bodies[at] = Body {
-                bytes: malformed(rng, &w, fault),
+                bytes,
                 known: body.known,
                 sound: false,
+                prev_at,
             };
         }
         _ => {}
@@ -991,19 +1182,23 @@ fn framed(kind: u8, body: &[u8]) -> Vec<u8> {
     s
 }
 
-/// Cover the fault, from one level up to the whole pack.
+/// Cover the fault, from one level up to the whole pack, records included.
 fn cover(rng: &mut Rng, p: &mut Pack) {
     let level = rng.below(5);
+    let rewrite = rng.chance(2);
     if level >= 4 {
-        p.relink();
+        p.relink(rewrite);
     } else if level >= 3 {
-        p.reseal_segments();
+        p.reseal_segments(rewrite);
     }
     if level >= 2 {
         p.reseal_shards();
     }
     if level >= 1 {
         p.store_root = p.derived_store_root();
+        if rng.chance(2) {
+            p.anchor = p.anchor.map(|_| p.store_root);
+        }
     }
 }
 
@@ -1042,12 +1237,13 @@ fn the_verifier_names_exactly_the_checks_the_rules_say() {
                 .map(|f| f.check)
                 .collect();
             assert_eq!(broken.is_empty(), r.verified(), "seed {seed}");
-            (broken, r.records_checked)
+            let foreign = r.findings.iter().any(|f| f.check == "record-tenant");
+            (broken, r.records_checked, foreign)
         });
         match &want {
             None => refused += 1,
-            Some((checks, _)) if checks.is_empty() => good += 1,
-            Some((checks, _)) if checks.len() == 1 => alone.extend(checks),
+            Some((checks, _, _)) if checks.is_empty() => good += 1,
+            Some((checks, _, _)) if checks.len() == 1 => alone.extend(checks),
             Some(_) => {}
         }
         if got != want {
@@ -1070,6 +1266,9 @@ fn the_verifier_names_exactly_the_checks_the_rules_say() {
     // Each of these has to have been the ONLY thing wrong with some pack, or a
     // verifier that lost it would still look right.
     for check in [
+        "anchor",
+        "record-chain",
+        "record-owner",
         "chain-across-segments",
         "first-segment-start",
         "record-decodes",
@@ -1097,7 +1296,8 @@ fn a_record_is_read_whole_or_not_at_all() {
     let mut accepted = [0usize; RECORD_FAULTS];
     for _ in 0..3_000 {
         let seq = rng.number();
-        let want = known(&mut rng, seq);
+        let place = ("acme".to_owned(), rng.next() as u16, rng.number());
+        let want = known(&mut rng, seq, &place);
         let (body, w) = record(&mut rng, want.clone());
         let got = fields(&body.bytes).expect("a record the journal writes is read");
         assert_eq!(
@@ -1119,7 +1319,7 @@ fn a_record_is_read_whole_or_not_at_all() {
             ),
         );
         for (fault, count) in accepted.iter_mut().enumerate() {
-            *count += usize::from(fields(&malformed(&mut rng, &w, fault)).is_ok());
+            *count += usize::from(fields(&malformed(&mut rng, &w, fault).0).is_ok());
         }
     }
     assert_eq!(
@@ -1138,6 +1338,10 @@ fn the_python_verifier_reaches_the_same_verdict() {
         .output()
         .is_ok_and(|o| o.status.success());
     if !python {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI has python3, so the second verifier has to run there"
+        );
         println!("skipped: no python3 with hashlib, so the second verifier did not run");
         return;
     }
@@ -1159,7 +1363,7 @@ fn the_python_verifier_reaches_the_same_verdict() {
                   \x20       except Exception as e:\n\
                   \x20           print(type(e).__name__)\n\
                   \x20           code = 'crashed'\n\
-                  \x20   print(i, code, out.getvalue().split()[-1])\n";
+                  \x20   print(i, code, out.getvalue().split()[-1], 'record-tenant' in out.getvalue())\n";
     let out = Command::new("python3")
         .args(["-B", "-c", script])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../verifier-py"))
@@ -1180,10 +1384,15 @@ fn the_python_verifier_reaches_the_same_verdict() {
     for seed in seeds {
         let (planted, pack, _) = case(seed);
         let want = expected(&pack);
-        let line = if want.as_ref().is_some_and(|(checks, _)| checks.is_empty()) {
-            format!("{seed} 0 VERIFIED")
+        let foreign = if want.as_ref().is_some_and(|w| w.2) {
+            "True"
         } else {
-            format!("{seed} 1 BROKEN")
+            "False"
+        };
+        let line = if want.as_ref().is_some_and(|w| w.0.is_empty()) {
+            format!("{seed} 0 VERIFIED {foreign}")
+        } else {
+            format!("{seed} 1 BROKEN {foreign}")
         };
         if verdicts[seed as usize] != line {
             wrong.push(format!(

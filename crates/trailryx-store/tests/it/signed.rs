@@ -199,8 +199,10 @@ fn segment() -> Segment {
     let leaves: Vec<(Record, Hash)> = records
         .iter()
         .map(|r| {
-            link = chain_step(link, r.seq, &encode_record(r));
-            (r.clone(), link)
+            let mut r = r.clone();
+            r.prev_hash = link;
+            link = chain_step(link, r.seq, &encode_record(&r));
+            (r, link)
         })
         .collect();
     Segment::seal(SegmentId(1), ShardIx(0), genesis(), &leaves).unwrap()
