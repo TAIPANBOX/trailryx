@@ -7,5 +7,6 @@
 //! `cargo test -p trailryx-verify --test it <module>::`.
 
 mod cli;
+mod model;
 mod p256;
 mod p384;
