@@ -42,6 +42,7 @@ use trailryx_journal::wire::{decode_record, decode_record_at};
 use trailryx_record::{Hash, Record, SegmentId, ShardIx};
 
 use crate::cold::{self, ColdError};
+use crate::evidence::chained_bodies;
 use crate::query::{Answer, Query, query_segment};
 use crate::seal::SealedSegment;
 
@@ -79,7 +80,8 @@ pub enum TierError {
         published: Box<SegmentManifest>,
         recomputed: Box<SegmentManifest>,
     },
-    /// A record of the segment does not encode to the bytes its chain link covers.
+    /// A record of the segment does not encode to the bytes its chain link covers, so
+    /// what would be published could never be warmed again.
     NotWhatWasChained,
     /// The records cannot be sealed into a segment at all.
     Seal(SealError),
@@ -158,12 +160,10 @@ impl<O: ObjectStore> Tier<O> {
     /// segment from memory before the store has it is how a segment stops existing.
     pub fn publish(&mut self, sealed: &SealedSegment, attempts: u32) -> Result<(), TierError> {
         let manifest = sealed.manifest().clone();
-        let bodies: Vec<Vec<u8>> = sealed
-            .segment
-            .records()
-            .iter()
-            .map(trailryx_journal::wire::encode_record)
-            .collect();
+        let bodies: Vec<Vec<u8>> = chained_bodies(&sealed.segment)
+            .map(|(_, body)| body)
+            .collect::<Option<_>>()
+            .ok_or(TierError::NotWhatWasChained)?;
         cold::publish_segment(&mut self.cold, &manifest, &bodies, attempts)
             .map_err(TierError::Cold)?;
 
@@ -373,57 +373,6 @@ mod tests {
             !cold.records.is_empty(),
             "a comparison of two empty answers would prove nothing"
         );
-    }
-
-    /// A segment sealed over a journal an older build wrote: the links cover version
-    /// one bodies, so version one bodies are what has to be published.
-    #[test]
-    fn a_segment_an_older_build_chained_comes_back_from_the_store() {
-        let mut records = Vec::new();
-        let mut link = RecordHash::ZERO;
-        for n in 1..=4u64 {
-            let r = record(n, link);
-            let mut bytes = encode_record(&r);
-            if n < 3 {
-                // Version one is version two without its last, absent, field.
-                assert_eq!(bytes.pop(), Some(0));
-            }
-            link = chain_step(link, r.seq, &bytes);
-            records.push((r, link));
-        }
-        let sealed = SealedSegment {
-            segment: Segment::seal(SegmentId(1), ShardIx(0), RecordHash::ZERO, &records)
-                .expect("records seal into a segment"),
-            records: 4,
-            chain_after: link,
-        };
-        let mut tier = Tier::new(MemoryObjectStore::default(), Policy { keep_hot: 0 });
-        tier.publish(&sealed, 1).expect("published");
-        let warmed = tier
-            .warm(ShardIx(0), SegmentId(1))
-            .expect("what was published reads back");
-        assert_eq!(warmed.manifest(), sealed.manifest());
-        assert_eq!(warmed.records(), sealed.segment.records());
-    }
-
-    /// Publishing drops the local copy, so an object nobody could read back is refused
-    /// before it is written.
-    #[test]
-    fn a_segment_that_could_not_be_read_back_is_not_published() {
-        let r = record(1, RecordHash::ZERO);
-        let link = chain_step(RecordHash::ZERO, 1, b"bytes no version of this record has");
-        let sealed = SealedSegment {
-            segment: Segment::seal(SegmentId(1), ShardIx(0), RecordHash::ZERO, &[(r, link)])
-                .expect("sealing does not look at the bytes"),
-            records: 1,
-            chain_after: link,
-        };
-        let mut tier = Tier::new(MemoryObjectStore::default(), Policy { keep_hot: 0 });
-        assert_eq!(tier.publish(&sealed, 1), Err(TierError::NotWhatWasChained));
-        assert!(matches!(
-            tier.warm(ShardIx(0), SegmentId(1)),
-            Err(TierError::NotPublished)
-        ));
     }
 
     #[test]

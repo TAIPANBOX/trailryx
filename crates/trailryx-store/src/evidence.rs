@@ -22,8 +22,8 @@
 
 use trailryx_index::Dimension;
 use trailryx_index::segment::{Segment, SegmentManifest, ShardTree, StoreTree};
-use trailryx_journal::wire::encode_record;
-use trailryx_record::{Hash, SegmentId, ShardIx, TenantId, Timestamp};
+use trailryx_journal::wire::{encode_record, encode_record_under};
+use trailryx_record::{Hash, Record, SegmentId, ShardIx, TenantId, Timestamp};
 use trailryx_sign::{RootSignature, WitnessAttestation};
 
 pub const MAGIC: &[u8; 7] = b"TRXEVID";
@@ -186,7 +186,8 @@ impl PackBuilder {
     /// The segments must be the ones the tree was built from, in the same
     /// order. Handing over a mismatched pair produces a pack that fails its own
     /// verification, which is the correct outcome and not a pleasant one to
-    /// debug, so the two arrive together.
+    /// debug, so the two arrive together. The same goes for a record that is not
+    /// the one its link was made over.
     pub fn shard(mut self, tree: &ShardTree, segments: &[&Segment]) -> Self {
         self.shards.push(ShardPart {
             shard: tree.shard().0,
@@ -196,7 +197,9 @@ impl PackBuilder {
                 .map(|s| {
                     (
                         s.manifest().clone(),
-                        s.records().iter().map(encode_record).collect(),
+                        chained_bodies(s)
+                            .map(|(record, body)| body.unwrap_or_else(|| encode_record(record)))
+                            .collect(),
                     )
                 })
                 .collect(),
@@ -279,6 +282,24 @@ impl PackBuilder {
         out.push(SECTION_END);
         out
     }
+}
+
+/// Each record of a sealed segment with the bytes its chain link covers, which are the
+/// journal's own whichever body version wrote them. `None` beside a record whose link no
+/// version of it produces.
+pub(crate) fn chained_bodies(
+    segment: &Segment,
+) -> impl Iterator<Item = (&Record, Option<Vec<u8>>)> {
+    let mut prev = segment.manifest().chain_before;
+    segment
+        .records()
+        .iter()
+        .zip(segment.links())
+        .map(move |(record, link)| {
+            let body = encode_record_under(record, prev, link);
+            prev = link;
+            (record, body)
+        })
 }
 
 fn section(out: &mut Vec<u8>, kind: u8, body: &[u8]) {

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The verifiers' model and proofs, held to be able to fail (CLAUDE.md invariant 58).
+"""The verifiers' model and proofs, and the tests of whoever writes a record again,
+held to be able to fail (CLAUDE.md invariants 58 and 59).
 
 Each fault below is planted alone in the verifier (or in the Python one, or in the
 code a proof is about), and the check named with it has to go red. A fault nothing
@@ -8,6 +9,7 @@ fault that does not build proves nothing, and the tree is put back after each.
 
     scripts/verify-mutants.py           the model against the planted faults
     scripts/verify-mutants.py proofs    the proofs against theirs (needs Kani)
+    scripts/verify-mutants.py writers   the pack, the cold tier and replication
 """
 
 import subprocess
@@ -18,6 +20,10 @@ PACK = "crates/trailryx-verify/src/pack.rs"
 VERIFY = "crates/trailryx-verify/src/verify.rs"
 MERKLE = "crates/trailryx-verify/src/merkle.rs"
 PYTHON = "verifier-py/trailryx_verify.py"
+WIRE = "crates/trailryx-journal/src/wire.rs"
+EVIDENCE = "crates/trailryx-store/src/evidence.rs"
+TIER = "crates/trailryx-store/src/tier.rs"
+REPLICATION = "crates/trailryx-federation/src/replication.rs"
 
 WIDE = (RECORD, "if shift == 63 && byte > 1 {", "if shift == 63 && byte > 0x7f {")
 PADDED = (RECORD, "if byte == 0 && shift > 0 {", "if false && byte == 0 {")
@@ -105,6 +111,29 @@ PROOFS = [
     (PRESENCE, "a_presence_byte_is_yes_or_no"),
 ]
 
+AGAIN = "a_record_is_written_again_in_the_bytes_its_link_covers"
+UNHELD = "a_record_its_version_cannot_hold_is_not_encoded"
+PACKED = "both_verifiers_accept_a_history_an_older_build_began"
+OLDER_RUN = "a_run_an_older_build_wrote_is_accepted"
+SETTLED = "the_next_run_settles_the_version_the_last_one_ended_in"
+
+WRITERS = [
+    ((WIRE, "    if version >= 2 {\n        w.opt(", "    if version >= 1 {\n        w.opt("), "journal", AGAIN),
+    ((WIRE, "(known && fits)", "known"), "journal", UNHELD),
+    ((WIRE, "(known && fits)", "fits"), "journal", UNHELD),
+    ((WIRE, ".find(|body| chain_step(prev, rec.seq, body) == link)", ".next()"), "journal", AGAIN),
+    ((EVIDENCE, "body.unwrap_or_else(|| encode_record(record))", "body.map_or_else(|| encode_record(record), |_| encode_record(record))"), "store", PACKED),
+    ((EVIDENCE, "            prev = link;\n", "            prev = record.prev_hash;\n"), "store", PACKED),
+    ((TIER, ".map(|(_, body)| body)", ".map(|(r, _)| Some(trailryx_journal::wire::encode_record(r)))"), "store", "a_segment_an_older_build_chained_comes_back_from_the_store"),
+    ((TIER, ".map(|(_, body)| body)", ".map(|(r, body)| body.or_else(|| Some(trailryx_journal::wire::encode_record(r))))"), "store", "a_segment_that_could_not_be_read_back_is_not_published"),
+    ((REPLICATION, "heads = (OLDEST_FRAME_VERSION..=FRAME_VERSION)", "heads = (OLDEST_FRAME_VERSION + 1..=FRAME_VERSION)"), "federation", OLDER_RUN),
+    ((REPLICATION, "        before = version;\n", "        let _ = version;\n"), "federation", OLDER_RUN),
+    ((REPLICATION, "other_head: heads.get(1).map(|(_, head)| *head)", "other_head: None"), "federation", SETTLED),
+    ((REPLICATION, "&other) => other,", "&other) => self.head,"), "federation", SETTLED),
+    ((REPLICATION, ".find(|(_, head)| digests_equal(&record.prev_hash, head))", ".next()"), "federation", OLDER_RUN),
+    ((REPLICATION, ".find(|(_, head)| digests_equal(&record.prev_hash, head))", ".map(|(v, _)| (v, record.prev_hash)).next()"), "federation", "an_older_run_altered_or_continued_from_elsewhere_is_still_refused"),
+]
+
 TEST = ["cargo", "test", "-q", "-p", "trailryx-verify", "--test", "it"]
 
 
@@ -142,8 +171,26 @@ def proof(name):
     return None if "VERIFICATION:- FAILED" in out else "WRONG REASON\n" + out[-1500:]
 
 
+def writer(crate, name):
+    test = ["cargo", "test", "-q", "-p", f"trailryx-{crate}"]
+    code, out = run(test + ["--no-run"])
+    if code:
+        return "DOES NOT BUILD\n" + out[-1500:]
+    code, out = run(test + ["--", name])
+    if code == 0:
+        return "SURVIVED"
+    return None if f"{name}' (" in out or f"{name}' panicked" in out else "WRONG REASON\n" + out[-1500:]
+
+
 def main():
-    if sys.argv[1:] == ["proofs"]:
+    if sys.argv[1:] == ["writers"]:
+        for crate, name in sorted({(crate, name) for _, crate, name in WRITERS}):
+            code, out = run(["cargo", "test", "-q", "-p", f"trailryx-{crate}", "--", name])
+            if code or "test result: ok. 1 passed" not in out:
+                print(f"{name} is not one green test on the tree as it is\n" + out[-3000:])
+                return 1
+        cases = [(fault, lambda crate=crate, name=name: writer(crate, name)) for fault, crate, name in WRITERS]
+    elif sys.argv[1:] == ["proofs"]:
         cases = [(fault, lambda name=name: proof(name)) for fault, name in PROOFS]
     else:
         code, out = run(TEST + ["--", "model::"])

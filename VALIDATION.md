@@ -1399,8 +1399,9 @@ Stated so the absence is visible rather than inferred:
   shard should use, has no such gap.
 
   Two things this rests on and does not itself prove: that both sides encode a record
-  to the same bytes (invariant 7 freezes the format; `encoding_is_canonical` in
-  `trailryx-journal` tests it), and that protobuf does not move a byte on the way
+  to the same bytes in each body version (invariant 7 freezes the format;
+  `encoding_is_canonical` in `trailryx-journal` tests it, and invariant 59 says how
+  the version is found), and that protobuf does not move a byte on the way
   (`replication_over_the_wire` tests exactly that, because a lossy codec would report
   a broken chain rather than reporting itself).
 - **A machine dying rather than a process.** Every kill run above is a `SIGKILL`,
