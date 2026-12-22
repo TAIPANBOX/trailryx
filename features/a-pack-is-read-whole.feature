@@ -12,8 +12,18 @@ Feature: Nothing in an evidence pack goes unread, and both verifiers hold the sa
 
   Scenario: A record with bytes no journal writes is not a record
     Given a record with bytes after its last field, a padded number, or a presence byte of 2
-    Then it does not decode, and the pack that holds it is broken
+    Then it does not decode
     # bound: a_record_is_read_whole_or_not_at_all
+
+  Scenario: The verifier reads a record as the journal wrote it
+    Given records the journal's own writer made, in either body version
+    Then the verifier reads the same record out of the same bytes
+    # bound: the_verifier_reads_a_record_as_the_journal_wrote_it
+
+  Scenario: A new record body is a new pack version
+    Given a verifier that knows two body versions
+    Then the version of the pack has to move with a third
+    # bound: the_pack_version_moves_with_the_record_body
 
   Scenario: The second opinion is held to the same rules
     Given the same random packs

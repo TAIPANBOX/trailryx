@@ -35,7 +35,9 @@ Said plainly, because the honest limit is narrower than the headline:
   hundred lines of modular arithmetic whose bugs are silent, and the point here is
   the format rather than the curve. Where a pack carries a signature this reports
   it as unchecked and names the command that checks it, which is the same split the
-  Rust verifier makes for a timestamp token and for the same reason.
+  Rust verifier makes for a timestamp token and for the same reason. So a bad
+  signature, or a timestamp token that is no token or is over another digest, is
+  BROKEN there and only unchecked here.
 * **It is not a replacement.** It is a second opinion. A pack is VERIFIED when both
   say so.
 """
@@ -158,8 +160,9 @@ def manifest_root(segment):
         len(segment["index_roots"]).to_bytes(8, "big"),
     ]
     for name, root in segment["index_roots"]:
-        parts.append(len(name).to_bytes(8, "big"))
-        parts.append(name.encode("utf-8"))
+        named = name.encode("utf-8")
+        parts.append(len(named).to_bytes(8, "big"))
+        parts.append(named)
         parts.append(root)
     parts.append(segment["first_recorded_at"].to_bytes(8, "big"))
     parts.append(segment["last_recorded_at"].to_bytes(8, "big"))
@@ -258,7 +261,8 @@ def parse(raw):
     seen = set()
 
     def once(what, *key):
-        """One header, one signature, one manifest per shard and per segment."""
+        """One header, one signature, one manifest per shard and per segment, one
+        answer from one authority to one challenge."""
         if (what, *key) in seen:
             raise Broken(f"two of {what}")
         seen.add((what, *key))
@@ -349,6 +353,8 @@ def parse(raw):
                     "evidence": s.bytes("anchor evidence"),
                 }
             )
+            a = pack["anchors"][-1]
+            once("anchor", a["authority"], a["kind"], a["challenge"])
         else:
             raise Broken(f"unknown section {kind}")
 
@@ -420,7 +426,7 @@ class RecordCursor:
         return int.from_bytes(self.take(16), "big")
 
     def hash(self):
-        self.take(HASH_BYTES)
+        return self.take(HASH_BYTES)
 
     def opt(self, f):
         present = self.byte()
@@ -443,8 +449,8 @@ def record_fields(body):
     """
     c = RecordCursor(body)
     record_id = c.u128()
-    c.bytes()  # tenant
-    c.varint()  # shard
+    tenant = c.string()
+    shard = c.varint()
     agent_id = c.string()
     run_id = c.string()
     c.opt(c.bytes)  # parent run id
@@ -487,8 +493,8 @@ def record_fields(body):
     c.opt(payload)
 
     seq = c.varint()
-    c.hash()  # prev hash
-    c.varint()  # segment id
+    prev_hash = c.hash()
+    segment_id = c.varint()
     c.take(3)  # algorithms
     c.varint()  # mapper
 
@@ -510,6 +516,10 @@ def record_fields(body):
         "run_id": run_id,
         "event_type": event_type,
         "seq": seq,
+        "tenant": tenant,
+        "shard": shard,
+        "segment_id": segment_id,
+        "prev_hash": prev_hash,
     }
 
 
@@ -637,7 +647,7 @@ def verify(raw):
                     f"segment {segment['segment']} has no records in the pack",
                 )
             else:
-                check_segment(segment, bodies, report)
+                check_segment(header["tenant"], segment, bodies, report)
 
             if previous is not None and previous["chain_after"] != segment["chain_before"]:
                 report.add(
@@ -706,7 +716,7 @@ def verify(raw):
     return report
 
 
-def check_segment(segment, bodies, report):
+def check_segment(tenant, segment, bodies, report):
     if len(bodies) != segment["records"]:
         report.add(
             BROKEN,
@@ -728,10 +738,34 @@ def check_segment(segment, bodies, report):
                 f"a record in segment {segment['segment']} does not decode: {exc}",
             )
             return
+        # Where the record says it stands, which a journal checks as it reads.
+        if (f["shard"], f["segment_id"]) != (segment["shard"], segment["segment"]):
+            report.add(
+                BROKEN,
+                "record-owner",
+                f"a record in shard {segment['shard']} segment {segment['segment']} says "
+                f"it is of shard {f['shard']} segment {f['segment_id']}",
+            )
+        if f["prev_hash"] != link:
+            report.add(
+                BROKEN,
+                "record-chain",
+                f"a record in segment {segment['segment']} names another link before it "
+                "than the one that is there",
+            )
         link = chain_step(link, f["seq"], body)
         links.append(link)
         fields.append(f)
         report.records_checked += 1
+
+    foreign = sum(f["tenant"] != tenant for f in fields)
+    if foreign:
+        report.add(
+            WEAK,
+            "record-tenant",
+            f"{foreign} records of segment {segment['segment']} name another tenant "
+            f"than the pack's {tenant!r}",
+        )
 
     if links and link != segment["chain_after"]:
         report.add(

@@ -156,6 +156,15 @@ fn the_verifier_reads_a_record_as_the_journal_wrote_it() {
                 (f.agent_id.as_str(), f.run_id.as_str()),
                 (r.agent_id.as_str(), r.run_id.as_str())
             );
+            assert_eq!(
+                (f.tenant.as_str(), f.shard, f.segment_id, f.prev_hash),
+                (
+                    r.tenant.as_str(),
+                    u64::from(r.shard.0),
+                    r.segment_id.0,
+                    r.prev_hash.0
+                )
+            );
             for _ in 0..8 {
                 let mut b = body.clone();
                 let at = (rng.next_u64() % b.len() as u64) as usize;

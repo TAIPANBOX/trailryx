@@ -17,6 +17,7 @@
 //! whose records held bytes no check had read and it said VERIFIED.
 
 use crate::pack::PackError;
+use crate::sha384::Hash;
 
 /// What the verifier extracts, and everything it needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,12 @@ pub struct Fields {
     pub run_id: String,
     pub event_type: u8,
     pub seq: u64,
+    /// Whose the record says it is and what it says came before it. The pack says
+    /// all four beside the record too, and the two have to agree.
+    pub tenant: String,
+    pub shard: u64,
+    pub segment_id: u64,
+    pub prev_hash: Hash,
 }
 
 struct Cursor<'a> {
@@ -103,8 +110,10 @@ impl<'a> Cursor<'a> {
         Ok(u128::from_be_bytes(v))
     }
 
-    fn hash(&mut self) -> Result<(), PackError> {
-        self.take(48).map(|_| ())
+    fn hash(&mut self) -> Result<Hash, PackError> {
+        let mut out = [0u8; 48];
+        out.copy_from_slice(self.take(48)?);
+        Ok(out)
     }
 
     /// An optional field: a presence byte, then the value if present.
@@ -138,8 +147,8 @@ pub fn fields(bytes: &[u8]) -> Result<Fields, PackError> {
     let mut c = Cursor { buf: bytes, pos: 0 };
 
     let id = c.u128()?;
-    c.bytes()?; // tenant
-    c.varint()?; // shard
+    let tenant = c.string()?;
+    let shard = c.varint()?;
     let agent_id = c.string()?;
     let run_id = c.string()?;
     c.opt(|c| c.bytes().map(|_| ()))?; // parent run id
@@ -157,11 +166,11 @@ pub fn fields(bytes: &[u8]) -> Result<Fields, PackError> {
     // Basis.
     c.opt(|c| c.bytes().map(|_| ()))?; // policy version
     c.opt(|c| c.zigzag().map(|_| ()))?; // budget remaining
-    c.opt(|c| c.hash())?; // memory ref
+    c.opt(|c| c.hash().map(|_| ()))?; // memory ref
     c.opt(|c| c.bytes().map(|_| ()))?; // model
     c.opt(|c| c.varint().map(|_| ()))?; // temperature
     c.opt(|c| c.varint().map(|_| ()))?; // max tokens
-    c.opt(|c| c.hash())?; // prompt hash
+    c.opt(|c| c.hash().map(|_| ()))?; // prompt hash
     c.seq(|c| c.bytes().map(|_| ()))?; // tool manifest
     c.seq(|c| c.bytes().map(|_| ()))?; // identity chain
 
@@ -179,12 +188,12 @@ pub fn fields(bytes: &[u8]) -> Result<Fields, PackError> {
         c.hash()?; // payload hash
         c.varint()?; // size
         c.byte()?; // class
-        c.hash() // key id
+        c.hash().map(|_| ()) // key id
     })?;
 
     let seq = c.varint()?;
-    c.hash()?; // prev hash
-    c.varint()?; // segment id
+    let prev_hash = c.hash()?;
+    let segment_id = c.varint()?;
     c.take(3)?; // algorithms
     c.varint()?; // mapper
 
@@ -210,6 +219,10 @@ pub fn fields(bytes: &[u8]) -> Result<Fields, PackError> {
         run_id,
         event_type,
         seq,
+        tenant,
+        shard,
+        segment_id,
+        prev_hash,
     })
 }
 

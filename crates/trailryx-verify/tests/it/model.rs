@@ -1307,7 +1307,8 @@ fn a_record_is_read_whole_or_not_at_all() {
                 got.agent_id,
                 got.run_id,
                 got.event_type,
-                got.seq
+                got.seq,
+                (got.tenant, got.shard, got.segment_id, got.prev_hash)
             ),
             (
                 want.id,
@@ -1315,7 +1316,8 @@ fn a_record_is_read_whole_or_not_at_all() {
                 want.agent_id,
                 want.run_id,
                 want.event_type,
-                want.seq
+                want.seq,
+                (want.tenant, want.shard, want.segment, want.prev)
             ),
         );
         for (fault, count) in accepted.iter_mut().enumerate() {

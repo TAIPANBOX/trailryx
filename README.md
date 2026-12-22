@@ -7,7 +7,7 @@
 ![Stage](https://img.shields.io/badge/stage-13%20of%2013-blue.svg)
 ![Core](https://img.shields.io/badge/core-frozen-success.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B%2C%20SQL%20facade%201.89%2B-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1486-success.svg)
+![Tests](https://img.shields.io/badge/tests-1488-success.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Dependencies](https://img.shields.io/badge/deps-0%20in%20the%20verifier-success.svg)
 ![Unsafe](https://img.shields.io/badge/unsafe-forbidden-success.svg)
@@ -272,7 +272,7 @@ harmonised standards that would say *how* are still not cited in the Official Jo
 | **Crypto-erasure** | A record commits to four fields about a payload it does not hold, so destroying the key removes the person while every chain, root and proof stays exactly as it was. The object interface has no delete method at all | The acceptance demo's steps 6 and 7: the same pack verifies byte for byte after the erasure, and the erasure is sealed as its own record |
 | **Decision context** | `basis` carries the policy version, the budget state at each step, the model and its parameters, the prompt hash and the tools in scope: what the system knew, not only what it did | Records written by the mapper from the estate's own envelope, and by the OTLP receiver |
 | **Bitemporal reading** | `as_of` answers what was believed at a time, not only what a row was | The SQL facade and `read`, both marking an answer full, partial with a reason, or none |
-| **A verifier anybody can read** | Its own SHA-384, its own ECDSA P-384, its own reader, about 6,300 lines including tests and zero third-party dependencies | `trailryx-verify`, a static binary that needs no config, no network and no state |
+| **A verifier anybody can read** | Its own SHA-384, its own ECDSA P-384, its own reader, about 6,500 lines including tests and zero third-party dependencies | `trailryx-verify`, a static binary that needs no config, no network and no state |
 
 ### It is the estate's record, not only its own
 
@@ -780,7 +780,7 @@ not repeated here: a number written twice is a number that will disagree with it
 ## Try it
 
 ```bash
-cargo test                                    # 1486 tests
+cargo test                                    # 1488 tests
 cargo run --bin trailryx-sim-run -- --help
 ```
 
@@ -1966,7 +1966,7 @@ the FIPS 140-3 module, so the seam still refuses to be told what it wants to hea
 ## Handing an auditor something they can check without us
 
 `trailryx-verify` is a separate crate with **no dependencies at all**, not even
-on the rest of Trailryx, about 6,300 lines including its tests. It reads an
+on the rest of Trailryx, about 6,500 lines including its tests. It reads an
 evidence pack and says whether it holds. Part of that is ECDSA P-256 with its own
 SHA-256, which no pack is signed with: the ingest door checks agents' tokens with
 it, and keeping it here is what lets the door do that without a cryptography

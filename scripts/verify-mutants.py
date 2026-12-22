@@ -34,7 +34,15 @@ MODEL = [
     PADDED,
     PRESENCE,
     (RECORD, 'return Err(PackError::Unread("a record"));', 'let _ = PackError::Unread("a record");'),
-    (RECORD, "    c.hash()?; // prev hash\n", ""),
+    (RECORD, "    let prev_hash = c.hash()?;\n", "    let prev_hash = [0u8; 48];\n"),
+    (RECORD, "    if c.pos < bytes.len() {\n        c.opt(", "    if false {\n        c.opt("),
+    (VERIFY, "if f.shard != u64::from(segment.shard) ||", "if"),
+    (VERIFY, "if f.shard != u64::from(segment.shard) ||", "if f.shard as u16 != segment.shard ||"),
+    (VERIFY, "|| f.segment_id != segment.segment {", "{"),
+    off(VERIFY, "f.prev_hash != link"),
+    off(VERIFY, "foreign > 0"),
+    off(VERIFY, "anchor.root != pack.header.store_root"),
+    off(PACK, "!s.is_empty()"),
     (PACK, 'return Err(PackError::Unread("the pack"));', 'let _ = PackError::Unread("the pack");'),
     (PACK, 'return Err(PackError::Repeated("the header"));', 'let _ = PackError::Repeated("");'),
     (PACK, 'return Err(PackError::Repeated("the signature"));', 'let _ = PackError::Repeated("");'),
@@ -76,6 +84,13 @@ MODEL = [
     (PYTHON, "if shard not in listed or (shard, segment) not in claimed:", "if False:"),
     (PYTHON, 'if [s["segment"] for s in segments] != list(range(1, len(segments) + 1)):', "if False:"),
     (PYTHON, 'if segments and segments[0]["chain_before"] == bytes(HASH_BYTES):', "if False:"),
+    (PYTHON, 'if (f["shard"], f["segment_id"]) != (segment["shard"], segment["segment"]):', "if False:"),
+    (PYTHON, 'if f["prev_hash"] != link:', "if False:"),
+    (PYTHON, "    if foreign:", "    if False:"),
+    (PYTHON, 'if anchor["root"] != header["store_root"]:', "if False:"),
+    (PYTHON, "        if not s.done():", "        if False:"),
+    (PYTHON, "len(named).to_bytes", "len(name).to_bytes"),
+    (PYTHON, "except UnicodeDecodeError as exc:\n            raise Broken(\"a record field", "except ZeroDivisionError as exc:\n            raise Broken(\"a record field"),
     (PYTHON, "if bodies is None:", "if bodies is None and report.add(WEAK, '', ''):"),
     (PYTHON, 'for shard in pack["shards"]:\n', 'for shard in sorted(pack["shards"], key=lambda s: s["shard"]):\n'),
 ]
@@ -139,7 +154,7 @@ def main():
     bad = 0
     for fault, check in cases:
         why = planted(fault, check)
-        print(f"{'caught' if why is None else why}: {fault[0].rsplit('/', 1)[-1]}: {fault[1].strip()[:90]!r}", flush=True)
+        print(f"{'caught' if why is None else why}: {fault[0].rsplit('/', 1)[-1]}: {fault[1].strip()[:70]!r} -> {fault[2].strip()[:70]!r}", flush=True)
         bad += why is not None
     print(f"{len(cases) - bad} of {len(cases)} planted faults caught")
     return 1 if bad or not cases else 0
