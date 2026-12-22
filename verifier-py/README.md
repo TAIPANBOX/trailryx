@@ -45,5 +45,11 @@ amount, would have passed. The Rust verifier had already been strengthened past 
 after an adversarial review, with the reasoning written next to the code, and the
 Python had not. Running the two against each other is what surfaced it.
 
+In December 2026 both verifiers were put against a reference model of the rules
+(`crates/trailryx-verify/tests/it/model.rs`), and this one was behind in four places the
+shared packs had never reached: it called a pack with a segment's records missing only
+weak, and did not look at records nobody claims, at a gap in the segment numbers or at a
+false time span. It now has to give the model's verdict on two thousand random packs.
+
 That is the mechanism working as intended, and it is the argument for keeping this
 file rather than the argument for having written it.

@@ -7,7 +7,7 @@
 ![Stage](https://img.shields.io/badge/stage-13%20of%2013-blue.svg)
 ![Core](https://img.shields.io/badge/core-frozen-success.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B%2C%20SQL%20facade%201.89%2B-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1483-success.svg)
+![Tests](https://img.shields.io/badge/tests-1486-success.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Dependencies](https://img.shields.io/badge/deps-0%20in%20the%20verifier-success.svg)
 ![Unsafe](https://img.shields.io/badge/unsafe-forbidden-success.svg)
@@ -272,7 +272,7 @@ harmonised standards that would say *how* are still not cited in the Official Jo
 | **Crypto-erasure** | A record commits to four fields about a payload it does not hold, so destroying the key removes the person while every chain, root and proof stays exactly as it was. The object interface has no delete method at all | The acceptance demo's steps 6 and 7: the same pack verifies byte for byte after the erasure, and the erasure is sealed as its own record |
 | **Decision context** | `basis` carries the policy version, the budget state at each step, the model and its parameters, the prompt hash and the tools in scope: what the system knew, not only what it did | Records written by the mapper from the estate's own envelope, and by the OTLP receiver |
 | **Bitemporal reading** | `as_of` answers what was believed at a time, not only what a row was | The SQL facade and `read`, both marking an answer full, partial with a reason, or none |
-| **A verifier anybody can read** | Its own SHA-384, its own ECDSA P-384, its own reader, about 4,900 lines including tests and zero third-party dependencies | `trailryx-verify`, a static binary that needs no config, no network and no state |
+| **A verifier anybody can read** | Its own SHA-384, its own ECDSA P-384, its own reader, about 6,300 lines including tests and zero third-party dependencies | `trailryx-verify`, a static binary that needs no config, no network and no state |
 
 ### It is the estate's record, not only its own
 
@@ -325,7 +325,7 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 189 |
 | `trailryx-assemble` | what a source handed over, made into records | 29 |
 | `trailryx-erasure` | payload envelopes, the key hierarchy, erasure | 49 |
-| `trailryx-verify` | the offline verifier, including its own ECDSA and an RFC 3161 token reader, and the P-256 the ingest door checks agent tokens with. Depends on nothing | 55 |
+| `trailryx-verify` | the offline verifier, including its own ECDSA and an RFC 3161 token reader, and the P-256 the ingest door checks agent tokens with. Depends on nothing | 58 |
 | `trailryx-projection` | Thrift, a Parquet writer with real lists, and columnar projections | 19 |
 | `trailryx-sign` | what gets signed, and what a witness attests to | 4 |
 | `trailryx-http` | the workspace's one HTTP/1.1 client. TLS behind a feature, offering the post-quantum hybrid first; no redirects, no reuse | 14 |
@@ -780,7 +780,7 @@ not repeated here: a number written twice is a number that will disagree with it
 ## Try it
 
 ```bash
-cargo test                                    # 1483 tests
+cargo test                                    # 1486 tests
 cargo run --bin trailryx-sim-run -- --help
 ```
 
@@ -1966,7 +1966,7 @@ the FIPS 140-3 module, so the seam still refuses to be told what it wants to hea
 ## Handing an auditor something they can check without us
 
 `trailryx-verify` is a separate crate with **no dependencies at all**, not even
-on the rest of Trailryx, about 4,900 lines including its tests. It reads an
+on the rest of Trailryx, about 6,300 lines including its tests. It reads an
 evidence pack and says whether it holds. Part of that is ECDSA P-256 with its own
 SHA-256, which no pack is signed with: the ingest door checks agents' tokens with
 it, and keeping it here is what lets the door do that without a cryptography
@@ -1987,6 +1987,13 @@ a value the pack states is a value the pack can lie about, so every one of them
 is derived instead. The verifier recomputes the chain from each record's own
 bytes, the history tree from those links, **each index by sorting the records
 itself**, the segment manifest roots, the shard roots and the store root.
+
+Nothing in the file goes unread either. A pack has one header, one signature and
+nothing after its end, and a record has one spelling and stops where its last field
+does; until 22 December 2026 a pack could carry bytes past any of those and still say
+VERIFIED. Both verifiers, this one and the Python one, are now judged by a reference
+model that writes random packs, breaks them, covers the fault the way a careful forger
+would and knows from the rules which checks have to fire.
 
 That index rebuild discharges something the store had been assuming about
 itself. Inside the store an index is sorted because the code that built it

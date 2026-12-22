@@ -80,12 +80,14 @@ struct Known {
     seq: u64,
 }
 
-/// One record's bytes, and what they mean when they mean anything.
+/// One record's bytes, and what they mean.
 #[derive(Debug, Clone)]
 struct Body {
     bytes: Vec<u8>,
-    /// `None` when these are not bytes a journal writes.
-    known: Option<Known>,
+    /// For bytes no journal writes: what a careless reader would make of them.
+    /// The roots are then sealed over that reading, so nothing else gives it away.
+    known: Known,
+    sound: bool,
 }
 
 /// Writes a record and remembers where each kind of field landed, so a fault can
@@ -245,7 +247,8 @@ fn record(rng: &mut Rng, known: Known) -> (Body, RecordWriter) {
     w.texts = read_texts;
     let body = Body {
         bytes: w.out.clone(),
-        known: Some(known),
+        known,
+        sound: true,
     };
     (body, w)
 }
@@ -533,21 +536,14 @@ impl Pack {
         )
     }
 
-    /// Make every segment say what its own records say, where they can be read.
+    /// Make every segment say what its own records say.
     fn reseal_segments(&mut self) {
         for i in 0..self.segments.len() {
             let segment = &self.segments[i];
             let Some(set) = self.set(segment.shard, segment.id) else {
                 continue;
             };
-            let Some(known) = set
-                .bodies
-                .iter()
-                .map(|b| b.known.as_ref())
-                .collect::<Option<Vec<&Known>>>()
-            else {
-                continue;
-            };
+            let known: Vec<&Known> = set.bodies.iter().map(|b| &b.known).collect();
             let f = facts(segment.before, &known, &set.bodies);
             let records: Vec<(&Known, Hash)> =
                 known.iter().copied().zip(f.links.iter().copied()).collect();
@@ -828,15 +824,11 @@ fn expected(p: &Pack) -> Option<(BTreeSet<&'static str>, u64)> {
                 continue;
             };
             rule("record-count", s.count == set.bodies.len() as u64);
-            let Some(known) = set
-                .bodies
-                .iter()
-                .map(|b| b.known.as_ref())
-                .collect::<Option<Vec<&Known>>>()
-            else {
+            if !set.bodies.iter().all(|b| b.sound) {
                 rule("record-decodes", false);
                 continue;
-            };
+            }
+            let known: Vec<&Known> = set.bodies.iter().map(|b| &b.known).collect();
             read += known.len() as u64;
             let f = facts(s.before, &known, &set.bodies);
             rule(
@@ -980,11 +972,12 @@ fn tamper(rng: &mut Rng, p: &mut Pack, which: usize) {
         _ if n > 0 => {
             let at = rng.below(n);
             let k = known(rng, at as u64 + 1);
-            let (_, w) = record(rng, k);
+            let (body, w) = record(rng, k);
             let fault = rng.below(RECORD_FAULTS);
             p.sets[r].bodies[at] = Body {
                 bytes: malformed(rng, &w, fault),
-                known: None,
+                known: body.known,
+                sound: false,
             };
         }
         _ => {}
@@ -1150,7 +1143,7 @@ fn the_python_verifier_reaches_the_same_verdict() {
     }
     let dir = std::env::temp_dir().join(format!("trailryx-verify-model-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let seeds = 0..600u64;
+    let seeds = 0..2_000u64;
     for seed in seeds.clone() {
         std::fs::write(dir.join(format!("{seed}")), case(seed).2).unwrap();
     }
@@ -1201,7 +1194,7 @@ fn the_python_verifier_reaches_the_same_verdict() {
     }
     assert!(
         wrong.is_empty(),
-        "{} of 600 packs get another verdict from the second verifier; the first ten:\n{}",
+        "{} of 2000 packs get another verdict from the second verifier; the first ten:\n{}",
         wrong.len(),
         wrong[..wrong.len().min(10)].join("\n")
     );
