@@ -320,7 +320,7 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-contracts` | eight adapter traits and a conformance suite | 27 |
 | `trailryx-journal` | wire format, append-only write path, recovery | 36 |
 | `trailryx-index` | Merkle history tree, completeness proofs, segment composition | 58 |
-| `trailryx-store` | sealing, the read surface, causal reconstruction, hot and cold tiering | 90 |
+| `trailryx-store` | sealing, the read surface, causal reconstruction, hot and cold tiering | 91 |
 | `trailryx-json` | a strict bounded RFC 8259 reader and a JSON Lines framer. Depends on nothing | 121 |
 | `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 189 |
 | `trailryx-assemble` | what a source handed over, made into records | 29 |
@@ -333,7 +333,7 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-azure` | Azure Blob Storage: Shared Key signing, and the four operations | 25 |
 | `trailryx-federation` | composing an answer across environments, refusing to call it complete when it is not, and verifying a peer's chain before adopting its records | 18 |
 | `trailryx-federation-grpc` | that composition over the wire: gRPC with mutual TLS, and a peer named by its certificate rather than by what it sent | 34 |
-| `trailryx-fuzz` | every hand-written parser, fed bytes it did not expect, from a seed | 5 |
+| `trailryx-fuzz` | every hand-written parser, fed bytes it did not expect, from a seed | 6 |
 | `trailryx-publish` | atomic publication of a sealed segment, and the fault model for it | 11 |
 | `trailryx-crypto-aws` | the validated cipher, the hybrid X25519 + ML-KEM-768 exchange, and the two custodians that wrap a payload key with it: one that keeps its keys in memory and one that keeps them on a disk an operator holds the root key for. The one adapter with a dependency | 50 |
 | `trailryx-asn1` | a bounded DER reader, enough for RFC 3161 and nothing more. Depends on nothing | 30 |

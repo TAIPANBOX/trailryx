@@ -61,7 +61,7 @@ MODEL = [
         'report.weak(\n            "records-present",',
     ),
     off(VERIFY, "set.records.len() as u64 != segment.records"),
-    (VERIFY, "let expected = i as u64 + 1;", "let expected = i as u64 + parsed[0].seq;"),
+    (VERIFY, "let expected = i as u64 + 1;", "let expected = (i as u64).wrapping_add(parsed[0].seq);"),
     (VERIFY, "if link != segment.chain_after {", "if !parsed.is_empty() && link != segment.chain_after {"),
     off(VERIFY, "history != segment.history_root"),
     (VERIFY, "if first != segment.first_recorded_at || last", "if last"),
