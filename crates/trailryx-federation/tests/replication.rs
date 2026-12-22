@@ -14,8 +14,9 @@ use trailryx_crypto::{Hash, chain_step};
 use trailryx_federation::replication::{Refusal, accept_from, accept_unanchored};
 use trailryx_journal::wire::encode_record;
 use trailryx_record::{
-    AgentId, Algorithms, Basis, EventType, MapperVersion, Outcome, Record, RecordId, RunId,
-    SegmentId, Severity, ShardIx, TenantId, Timestamp, Untrusted,
+    AgentId, Algorithms, Basis, DelegationProof, EventType, IssuerId, KeyThumbprint, MapperVersion,
+    Outcome, Record, RecordId, RunId, SegmentId, Severity, ShardIx, TenantId, Timestamp, TokenId,
+    Untrusted,
 };
 
 const SHARD: ShardIx = ShardIx(0);
@@ -59,6 +60,25 @@ fn run(from: Hash, first: u64, n: u64) -> (Vec<Record>, Hash) {
         out.push(r);
     }
     (out, link)
+}
+
+/// A run whose i-th record was chained by a build writing body version `versions[i]`,
+/// and the head after each record.
+fn run_written_as(versions: &[u8]) -> (Vec<Record>, Vec<Hash>) {
+    let mut link = Hash::ZERO;
+    let (mut records, mut heads) = (Vec::new(), Vec::new());
+    for (seq, version) in (1..).zip(versions) {
+        let r = record(seq, link, SHARD);
+        let mut bytes = encode_record(&r);
+        if *version == 1 {
+            // Version one is version two without its last, absent, field.
+            assert_eq!(bytes.pop(), Some(0));
+        }
+        link = chain_step(link, r.seq, &bytes);
+        records.push(r);
+        heads.push(link);
+    }
+    (records, heads)
 }
 
 #[test]
@@ -211,4 +231,78 @@ fn a_run_wrong_in_two_ways_reports_the_structural_fault_first() {
         accept_from(Hash::ZERO, SHARD, &records),
         Err(Refusal::ShardChanged { at_seq: 2, .. })
     ));
+}
+
+/// A peer's history from before body version two links up under the bytes it was written
+/// in. Calling it broken would accuse an honest peer.
+#[test]
+fn a_run_an_older_build_wrote_is_accepted() {
+    for versions in [&[1, 1, 1, 1][..], &[1, 1, 2, 2]] {
+        let (records, heads) = run_written_as(versions);
+        let accepted = accept_from(Hash::ZERO, SHARD, &records)
+            .unwrap_or_else(|e| panic!("{versions:?}: {e:?}"));
+        assert_eq!(accepted.records, 4);
+        assert_eq!(Some(&accepted.head), heads.last(), "{versions:?}");
+    }
+}
+
+/// Nothing in a run says which version its last record was chained in, so the next run
+/// has to be able to settle it, wherever the runs are cut and whatever wrote them.
+#[test]
+fn the_next_run_settles_the_version_the_last_one_ended_in() {
+    for pattern in 0..32u8 {
+        let versions: Vec<u8> = (0..5).map(|bit| 1 + (pattern >> bit & 1)).collect();
+        let (records, heads) = run_written_as(&versions);
+        for cut in 1..5 {
+            let first = accept_from(Hash::ZERO, SHARD, &records[..cut])
+                .unwrap_or_else(|e| panic!("{versions:?} up to {cut}: {e:?}"));
+            assert!(
+                first.head == heads[cut - 1] || first.other_head == Some(heads[cut - 1]),
+                "{versions:?} up to {cut}: neither head is the sender's"
+            );
+            let next = first
+                .accept_next(SHARD, &records[cut..])
+                .unwrap_or_else(|e| panic!("{versions:?} from {cut}: {e:?}"));
+            assert!(next.anchored);
+            assert_eq!(next.last_seq, 5);
+        }
+    }
+}
+
+/// Two bodies a record may have had are not a licence to have had any.
+#[test]
+fn an_older_run_altered_or_continued_from_elsewhere_is_still_refused() {
+    let (mut records, _) = run_written_as(&[1, 1, 1, 1]);
+    let first = accept_from(Hash::ZERO, SHARD, &records[..2]).expect("the honest half");
+    let mut elsewhere = records[2..].to_vec();
+    elsewhere[0].prev_hash = chain_step(Hash::ZERO, 2, b"another history");
+    assert!(matches!(
+        first.accept_next(SHARD, &elsewhere),
+        Err(Refusal::NotAContinuation { .. })
+    ));
+
+    records[1].severity = Severity::Critical;
+    assert_eq!(
+        accept_from(Hash::ZERO, SHARD, &records),
+        Err(Refusal::LinkBroken { at_seq: 3 })
+    );
+}
+
+/// A record with a delegation proof can only be version two, so there is nothing to
+/// settle, and saying otherwise would offer a head no sender could have.
+#[test]
+fn a_record_only_one_version_can_hold_leaves_one_head() {
+    let (mut records, _) = run_written_as(&[2]);
+    records[0].basis.delegation_proof = Some(DelegationProof {
+        jti: TokenId::parse("tok-1").unwrap(),
+        jkt: KeyThumbprint::parse("uhqrs9p3jpnqqgty-b0pxkutr6o42sr9").unwrap(),
+        iss: IssuerId::parse("https://vouchryx.acme.example").unwrap(),
+        exp: Timestamp(1_787_823_801_000_000_000),
+    });
+    let accepted = accept_from(Hash::ZERO, SHARD, &records).expect("one record links up");
+    assert_eq!(accepted.other_head, None);
+
+    let (records, _) = run_written_as(&[2]);
+    let accepted = accept_from(Hash::ZERO, SHARD, &records).expect("one record links up");
+    assert!(accepted.other_head.is_some());
 }

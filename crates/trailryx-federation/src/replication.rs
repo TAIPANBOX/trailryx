@@ -91,6 +91,7 @@ pub struct Accepted {
     /// The chain head after the last record, which is what the receiver stores
     /// as the point the next run must continue from.
     pub head: Hash,
+    pub other_head: Option<Hash>,
     /// How many records the run carried.
     pub records: u64,
     /// The sequence number of the last record, so a caller can record the
@@ -101,6 +102,12 @@ pub struct Accepted {
     /// crossing a function boundary still carries the weaker claim with it:
     /// the choice is made at the call site and the consequence travels.
     pub anchored: bool,
+}
+
+impl Accepted {
+    pub fn accept_next(&self, shard: ShardIx, records: &[Record]) -> Result<Accepted, Refusal> {
+        accept_from(self.head, shard, records)
+    }
 }
 
 /// Verify a run against the head this receiver already holds for the shard.
@@ -173,6 +180,7 @@ fn walk(shard: ShardIx, records: &[Record]) -> Result<Accepted, Refusal> {
 
     Ok(Accepted {
         head: link,
+        other_head: None,
         records: records.len() as u64,
         last_seq: expect_seq - 1,
         anchored: false,

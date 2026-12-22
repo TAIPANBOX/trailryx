@@ -79,6 +79,8 @@ pub enum TierError {
         published: Box<SegmentManifest>,
         recomputed: Box<SegmentManifest>,
     },
+    /// A record of the segment does not encode to the bytes its chain link covers.
+    NotWhatWasChained,
     /// The records cannot be sealed into a segment at all.
     Seal(SealError),
 }
@@ -96,6 +98,10 @@ impl std::fmt::Display for TierError {
                 "the body fetched for segment {} does not rebuild the manifest that was \
                  published for it, so those bytes are not the ones that were sealed",
                 published.segment.0
+            ),
+            Self::NotWhatWasChained => f.write_str(
+                "a record of this segment does not encode to the bytes its chain link covers, \
+                 so what would be published could never be read back",
             ),
             Self::Seal(e) => write!(f, "the fetched records do not form a segment: {e:?}"),
         }
@@ -367,6 +373,57 @@ mod tests {
             !cold.records.is_empty(),
             "a comparison of two empty answers would prove nothing"
         );
+    }
+
+    /// A segment sealed over a journal an older build wrote: the links cover version
+    /// one bodies, so version one bodies are what has to be published.
+    #[test]
+    fn a_segment_an_older_build_chained_comes_back_from_the_store() {
+        let mut records = Vec::new();
+        let mut link = RecordHash::ZERO;
+        for n in 1..=4u64 {
+            let r = record(n, link);
+            let mut bytes = encode_record(&r);
+            if n < 3 {
+                // Version one is version two without its last, absent, field.
+                assert_eq!(bytes.pop(), Some(0));
+            }
+            link = chain_step(link, r.seq, &bytes);
+            records.push((r, link));
+        }
+        let sealed = SealedSegment {
+            segment: Segment::seal(SegmentId(1), ShardIx(0), RecordHash::ZERO, &records)
+                .expect("records seal into a segment"),
+            records: 4,
+            chain_after: link,
+        };
+        let mut tier = Tier::new(MemoryObjectStore::default(), Policy { keep_hot: 0 });
+        tier.publish(&sealed, 1).expect("published");
+        let warmed = tier
+            .warm(ShardIx(0), SegmentId(1))
+            .expect("what was published reads back");
+        assert_eq!(warmed.manifest(), sealed.manifest());
+        assert_eq!(warmed.records(), sealed.segment.records());
+    }
+
+    /// Publishing drops the local copy, so an object nobody could read back is refused
+    /// before it is written.
+    #[test]
+    fn a_segment_that_could_not_be_read_back_is_not_published() {
+        let r = record(1, RecordHash::ZERO);
+        let link = chain_step(RecordHash::ZERO, 1, b"bytes no version of this record has");
+        let sealed = SealedSegment {
+            segment: Segment::seal(SegmentId(1), ShardIx(0), RecordHash::ZERO, &[(r, link)])
+                .expect("sealing does not look at the bytes"),
+            records: 1,
+            chain_after: link,
+        };
+        let mut tier = Tier::new(MemoryObjectStore::default(), Policy { keep_hot: 0 });
+        assert_eq!(tier.publish(&sealed, 1), Err(TierError::NotWhatWasChained));
+        assert!(matches!(
+            tier.warm(ShardIx(0), SegmentId(1)),
+            Err(TierError::NotPublished)
+        ));
     }
 
     #[test]

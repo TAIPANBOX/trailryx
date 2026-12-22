@@ -478,6 +478,14 @@ pub fn encode_record(rec: &Record) -> Vec<u8> {
     w.into_bytes()
 }
 
+pub fn encode_record_at(rec: &Record, _version: u8) -> Option<Vec<u8>> {
+    Some(encode_record(rec))
+}
+
+pub fn encode_record_under(rec: &Record, _prev: Hash, _link: Hash) -> Option<Vec<u8>> {
+    Some(encode_record(rec))
+}
+
 fn id<T>(field: &'static str, r: Result<T, IdError>) -> WireResult<T> {
     r.map_err(|e| WireError::BadId(field, e))
 }

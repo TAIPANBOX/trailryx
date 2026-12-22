@@ -9,7 +9,7 @@ use trailryx_journal::journal::{
 };
 use trailryx_journal::wire::{
     FRAME_VERSION, WireError, decode_frame, decode_record, decode_record_at, encode_frame,
-    encode_frame_at, encode_record,
+    encode_frame_at, encode_record, encode_record_at, encode_record_under,
 };
 use trailryx_record::{
     AgentId, Algorithms, Basis, DelegationProof, ErrorCode, EventType, Hash, IssuerId,
@@ -1223,4 +1223,63 @@ fn a_body_from_an_older_binary_decodes_without_a_frame() {
         decode_record_at(frame.body, 1).is_ok(),
         "and it must decode as the version it actually is"
     );
+}
+
+/// Whoever writes a record again (a pack, a cold object, a peer's check) has to write the
+/// bytes its link covers. Held here on a real older segment and on this build's frames.
+#[test]
+fn a_record_is_written_again_in_the_bytes_its_link_covers() {
+    let old = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata")
+            .join("v1-segment-3acf4bd.journal"),
+    )
+    .expect("the committed v1 segment");
+    let mut io = SimIo::new(1, IoFaults::NONE);
+    let mut j = open(&mut io);
+    j.append(&minimal(1), &mut io).unwrap();
+    j.append(&maximal(2), &mut io).unwrap();
+    let file = io.create("s0.journal").unwrap();
+    let new = io.read_all(file).unwrap();
+
+    for (bytes, version, count) in [(old, 1, 3), (new, FRAME_VERSION, 2)] {
+        let walked = Journal::walk_bytes(&bytes, ChainStart::First).expect("it walks");
+        assert_eq!(walked.records.len(), count);
+        let mut at = trailryx_journal::wire::decode_segment_header(&bytes)
+            .expect("a header")
+            .len;
+        for (rec, link) in &walked.records {
+            let frame = decode_frame(&bytes[at..]).expect("a frame");
+            at += frame.total_len;
+            assert_eq!(frame.version, version);
+            assert_eq!(
+                encode_record_at(rec, version).as_deref(),
+                Some(frame.body),
+                "version {version} is written as version {version}"
+            );
+            assert_eq!(
+                encode_record_under(rec, rec.prev_hash, *link).as_deref(),
+                Some(frame.body),
+                "the link says which version"
+            );
+            let mut altered = rec.clone();
+            altered.id = RecordId(rec.id.0 + 1);
+            assert_eq!(
+                encode_record_under(&altered, rec.prev_hash, *link),
+                None,
+                "no version of another record has this link"
+            );
+        }
+    }
+}
+
+/// The first body version has no room for a delegation proof, and dropping one in silence
+/// would write another record. A version nobody defined has no bytes either.
+#[test]
+fn a_record_its_version_cannot_hold_is_not_encoded() {
+    assert!(encode_record_at(&minimal(1), 1).is_some());
+    assert_eq!(encode_record_at(&maximal(1), 1), None);
+    for version in [0, FRAME_VERSION + 1, u8::MAX] {
+        assert_eq!(encode_record_at(&minimal(1), version), None);
+    }
 }

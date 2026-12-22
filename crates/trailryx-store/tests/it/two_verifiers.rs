@@ -26,12 +26,16 @@ use std::process::Command;
 
 use trailryx_crypto::{Sha384, chain_step};
 use trailryx_index::segment::{Segment, ShardTree, StoreTree};
+use trailryx_journal::journal::{Appended, ChainStart, Journal};
 use trailryx_journal::wire::encode_record;
 use trailryx_record::{
-    AgentId, Algorithms, Basis, EventType, Hash, MapperVersion, Outcome, Record, RecordId, RunId,
-    SegmentId, Severity, ShardIx, TenantId, Timestamp, Untrusted,
+    AgentId, Algorithms, Basis, DelegationProof, EventType, Hash, IssuerId, KeyThumbprint,
+    MapperVersion, Outcome, Record, RecordId, RunId, SegmentId, Severity, ShardIx, TenantId,
+    Timestamp, TokenId, Untrusted,
 };
+use trailryx_sim::{Io, IoFaults, SimClock, SimIo};
 use trailryx_store::evidence::PackBuilder;
+use trailryx_store::{SealOutcome, seal_segment};
 use trailryx_verify::verify;
 
 const GENERATED_AT: Timestamp = Timestamp(1_700_000_000_000_000_000);
@@ -306,4 +310,95 @@ fn both_verifiers_reject_a_shard_nobody_listed() {
         "the second verifier accepted an unlisted shard, so it is missing the check \
          an adversarial review added to the first"
     );
+}
+
+/// 1072 bytes a build from before body version two wrote, committed with the journal.
+const OLDER_JOURNAL: &[u8] =
+    include_bytes!("../../../trailryx-journal/testdata/v1-segment-3acf4bd.journal");
+
+/// Open one segment's journal over what is already on the disk, append, and seal it.
+fn sealed(
+    io: &mut SimIo,
+    name: &str,
+    segment: u64,
+    start: ChainStart,
+    append: &[Record],
+) -> Segment {
+    let clock = SimClock::new(1_800_000_000_000_000_000);
+    let (mut j, _) = Journal::open(
+        ShardIx(0),
+        SegmentId(segment),
+        name,
+        1_000,
+        start,
+        io,
+        &clock,
+    )
+    .unwrap();
+    for r in append {
+        assert!(matches!(j.append(r, io).unwrap(), Appended::Written { .. }));
+    }
+    j.sync(io).unwrap();
+    match seal_segment(&j, SegmentId(segment), ShardIx(0), io).unwrap() {
+        SealOutcome::Sealed(s) => s.segment,
+        SealOutcome::NothingDurable => panic!("the journal holds records"),
+    }
+}
+
+/// A history begun by an older build and carried on by this one, in the same file and in
+/// the next. The older records are chained over body version one, and the pack has to
+/// carry those bytes: re-encoded as version two, an honest history reads as BROKEN.
+#[test]
+fn both_verifiers_accept_a_history_an_older_build_began() {
+    let mut proven = record(900, 0, "run-b");
+    proven.basis.delegation_proof = Some(DelegationProof {
+        jti: TokenId::parse("tok-1").unwrap(),
+        jkt: KeyThumbprint::parse("uhqrs9p3jpnqqgty-b0pxkutr6o42sr9").unwrap(),
+        iss: IssuerId::parse("https://vouchryx.acme.example").unwrap(),
+        exp: Timestamp(1_787_823_801_000_000_000),
+    });
+    let later = [record(901, 0, "run-b"), proven];
+    let next = [record(902, 0, "run-c"), record(903, 0, "run-c")];
+
+    for (appended, following, records) in [
+        (&[][..], &[][..], 3),
+        (&later[..], &[][..], 5),
+        (&later[..], &next[..], 7),
+    ] {
+        let mut io = SimIo::new(1, IoFaults::NONE);
+        let file = io.create("1.journal").unwrap();
+        io.append(file, OLDER_JOURNAL).unwrap();
+        io.fsync(file).unwrap();
+        let mut segments = vec![sealed(&mut io, "1.journal", 1, ChainStart::First, appended)];
+        if !following.is_empty() {
+            let head = segments[0].manifest().chain_after;
+            let start = ChainStart::After(head);
+            segments.push(sealed(&mut io, "2.journal", 2, start, following));
+        }
+
+        let mut tree = ShardTree::new(ShardIx(0));
+        for s in &segments {
+            tree.push(s.manifest().clone());
+        }
+        let store = StoreTree::from_shards(&[tree.clone()]);
+        let refs: Vec<&Segment> = segments.iter().collect();
+        let bytes = PackBuilder::new(TenantId::parse("acme").unwrap(), GENERATED_AT)
+            .shard(&tree, &refs)
+            .build(&store);
+
+        let report = verify(&bytes).expect("the pack parses");
+        assert!(
+            report.verified(),
+            "an honest history of {records} records is not broken: {:?}",
+            report.findings
+        );
+        assert_eq!(report.records_checked, records);
+        let Some(py) = interpreter() else {
+            eprintln!("no python3 here, so the second verifier was not run");
+            continue;
+        };
+        let second = python(&py, &bytes, &format!("older-{records}"));
+        assert!(second.verified, "the second verifier: {records} records");
+        assert_eq!(second.records, records);
+    }
 }
