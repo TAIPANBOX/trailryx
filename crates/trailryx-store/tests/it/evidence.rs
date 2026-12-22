@@ -60,8 +60,11 @@ fn seal(segment: u64, shard: u16, before: Hash, records: &[Record]) -> Segment {
     let leaves: Vec<(Record, Hash)> = records
         .iter()
         .map(|r| {
-            link = chain_step(link, r.seq, &encode_record(r));
-            (r.clone(), link)
+            let mut r = r.clone();
+            r.prev_hash = link;
+            r.segment_id = SegmentId(segment);
+            link = chain_step(link, r.seq, &encode_record(&r));
+            (r, link)
         })
         .collect();
     Segment::seal(SegmentId(segment), ShardIx(shard), before, &leaves).unwrap()
@@ -729,5 +732,22 @@ fn a_gap_in_the_sequence_is_caught() {
     assert!(
         checks.contains(&"sequence-contiguous".to_owned()),
         "the seq-2 record was deleted and nothing said so: {checks:?}"
+    );
+}
+
+/// An older verifier has to say "too new" about a record body it does not know, and
+/// it learns that from the pack's version alone: the pack does not say which body
+/// version a record has. So the two numbers move together, and this line is where a
+/// change to one of them is noticed.
+#[test]
+fn the_pack_version_moves_with_the_record_body() {
+    assert_eq!(
+        (
+            trailryx_journal::wire::FRAME_VERSION,
+            trailryx_store::evidence::VERSION,
+            trailryx_verify::pack::VERSION
+        ),
+        (2, 3, 3),
+        "a new record body is a new pack version, in the store and in both verifiers"
     );
 }

@@ -19,6 +19,8 @@
 //!
 //! Everything the pack says about itself, by recomputing it:
 //!
+//! - nothing in the file goes unread: no section twice, no byte after the end of
+//!   the pack or of a record, no second spelling of a record;
 //! - each record decodes, and its sequence number increases;
 //! - the hash chain runs from the segment's declared start to its declared end,
 //!   through every record's own bytes;

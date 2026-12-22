@@ -35,7 +35,9 @@ Said plainly, because the honest limit is narrower than the headline:
   hundred lines of modular arithmetic whose bugs are silent, and the point here is
   the format rather than the curve. Where a pack carries a signature this reports
   it as unchecked and names the command that checks it, which is the same split the
-  Rust verifier makes for a timestamp token and for the same reason.
+  Rust verifier makes for a timestamp token and for the same reason. So a bad
+  signature, or a timestamp token that is no token or is over another digest, is
+  BROKEN there and only unchecked here.
 * **It is not a replacement.** It is a second opinion. A pack is VERIFIED when both
   say so.
 """
@@ -158,8 +160,9 @@ def manifest_root(segment):
         len(segment["index_roots"]).to_bytes(8, "big"),
     ]
     for name, root in segment["index_roots"]:
-        parts.append(len(name).to_bytes(8, "big"))
-        parts.append(name.encode("utf-8"))
+        named = name.encode("utf-8")
+        parts.append(len(named).to_bytes(8, "big"))
+        parts.append(named)
         parts.append(root)
     parts.append(segment["first_recorded_at"].to_bytes(8, "big"))
     parts.append(segment["last_recorded_at"].to_bytes(8, "big"))
@@ -255,6 +258,15 @@ def parse(raw):
         "record_sets": [],
     }
 
+    seen = set()
+
+    def once(what, *key):
+        """One header, one signature, one manifest per shard and per segment, one
+        answer from one authority to one challenge."""
+        if (what, *key) in seen:
+            raise Broken(f"two of {what}")
+        seen.add((what, *key))
+
     while True:
         kind = r.u8("a section kind")
         if kind == SECTION_END:
@@ -264,6 +276,7 @@ def parse(raw):
         s = Reader(body)
 
         if kind == SECTION_HEADER:
+            once("the header")
             pack["header"] = {
                 "tenant": s.string("the tenant"),
                 "generated_at": s.u64("the timestamp"),
@@ -279,6 +292,7 @@ def parse(raw):
                     "root": s.hash("a shard root"),
                 }
             )
+            once("shard manifest", pack["shards"][-1]["shard"])
         elif kind == SECTION_SEGMENT:
             segment = {
                 "format_version": s.u16("a format version"),
@@ -297,11 +311,13 @@ def parse(raw):
             segment["first_recorded_at"] = s.u64("a first timestamp")
             segment["last_recorded_at"] = s.u64("a last timestamp")
             segment["algorithms"] = s.take(3, "the algorithms")
+            once("segment manifest", segment["shard"], segment["segment"])
             pack["segments"].append(segment)
         elif kind == SECTION_RECORDS:
             shard = s.u16("a shard index")
             segment = s.u64("a segment id")
             n = s.count("a record count")
+            once("record set", shard, segment)
             pack["record_sets"].append(
                 {
                     "shard": shard,
@@ -310,6 +326,7 @@ def parse(raw):
                 }
             )
         elif kind == SECTION_SIGNATURE:
+            once("the signature")
             pack["signature"] = {
                 "algorithm": s.string("a signature algorithm"),
                 "public_key": s.bytes("a public key"),
@@ -336,11 +353,16 @@ def parse(raw):
                     "evidence": s.bytes("anchor evidence"),
                 }
             )
+            a = pack["anchors"][-1]
+            once("anchor", a["authority"], a["kind"], a["challenge"])
         else:
             raise Broken(f"unknown section {kind}")
 
         if not s.done():
             raise Broken(f"section {kind} has bytes nobody read")
+
+    if not r.done():
+        raise Broken("the pack goes on after its end")
 
     if pack["header"] is None:
         raise Broken("no header")
@@ -373,15 +395,17 @@ class RecordCursor:
         return out
 
     def varint(self):
-        """LEB128, as the journal writes it."""
+        """LEB128, in the one spelling the journal writes."""
         value = 0
         shift = 0
         while True:
-            if shift >= 64:
-                raise Broken("a varint wider than 64 bits")
             b = self.byte()
             value |= (b & 0x7F) << shift
+            if value >= 1 << 64 or shift > 63:
+                raise Broken("a number wider than 64 bits")
             if b & 0x80 == 0:
+                if b == 0 and shift > 0:
+                    raise Broken("a padded number")
                 return value
             shift += 7
 
@@ -393,16 +417,22 @@ class RecordCursor:
         return self.take(self.varint())
 
     def string(self):
-        return self.bytes().decode("utf-8")
+        try:
+            return self.bytes().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise Broken("a record field is not utf-8") from exc
 
     def u128(self):
         return int.from_bytes(self.take(16), "big")
 
     def hash(self):
-        self.take(HASH_BYTES)
+        return self.take(HASH_BYTES)
 
     def opt(self, f):
-        if self.byte() == 1:
+        present = self.byte()
+        if present > 1:
+            raise Broken("a presence byte that is neither 0 nor 1")
+        if present:
             f()
 
     def seq(self, f):
@@ -419,8 +449,8 @@ def record_fields(body):
     """
     c = RecordCursor(body)
     record_id = c.u128()
-    c.bytes()  # tenant
-    c.varint()  # shard
+    tenant = c.string()
+    shard = c.varint()
     agent_id = c.string()
     run_id = c.string()
     c.opt(c.bytes)  # parent run id
@@ -463,6 +493,22 @@ def record_fields(body):
     c.opt(payload)
 
     seq = c.varint()
+    prev_hash = c.hash()
+    segment_id = c.varint()
+    c.take(3)  # algorithms
+    c.varint()  # mapper
+
+    def delegation_proof():
+        c.bytes()  # token id
+        c.bytes()  # key thumbprint
+        c.bytes()  # issuer
+        c.varint()  # expiry
+
+    # The second body version appends one optional field and the first ends above.
+    if c.pos < len(body):
+        c.opt(delegation_proof)
+    if c.pos < len(body):
+        raise Broken("a record goes on after its end")
     return {
         "id": record_id,
         "recorded_at": recorded_at,
@@ -470,6 +516,10 @@ def record_fields(body):
         "run_id": run_id,
         "event_type": event_type,
         "seq": seq,
+        "tenant": tenant,
+        "shard": shard,
+        "segment_id": segment_id,
+        "prev_hash": prev_hash,
     }
 
 
@@ -529,9 +579,6 @@ def verify(raw):
     records_for = {
         (rs["shard"], rs["segment"]): rs["records"] for rs in pack["record_sets"]
     }
-    if len(records_for) != len(pack["record_sets"]):
-        report.add(BROKEN, "duplicate", "two record sets for one segment")
-
     # Every section must be reached from the header's shard list. A section nobody
     # walked to carries the authority of a pack that was called VERIFIED.
     listed = {s["shard"] for s in pack["shards"]}
@@ -550,8 +597,20 @@ def verify(raw):
             f"the header says {header['shard_count']} shards and {len(pack['shards'])} are here",
         )
 
+    # Records no checked segment claims: nothing below would read them.
+    claimed = {(s["shard"], s["segment"]) for s in pack["segments"]}
+    for shard, segment in records_for:
+        if shard not in listed or (shard, segment) not in claimed:
+            report.add(
+                BROKEN,
+                "orphan-records",
+                f"records for shard {shard} segment {segment}, which the pack does "
+                "not describe",
+            )
+
+    # In the order the pack lists them: the store root is built over that order.
     store_leaves = []
-    for shard in sorted(pack["shards"], key=lambda s: s["shard"]):
+    for shard in pack["shards"]:
         segments = sorted(by_shard.get(shard["shard"], []), key=lambda s: s["segment"])
         if len(segments) != shard["segment_count"]:
             report.add(
@@ -561,19 +620,34 @@ def verify(raw):
                 f"and {len(segments)} are here",
             )
 
+        # Contiguous from one, or a whole segment is missing from an end, where the
+        # chain between neighbours cannot see it.
+        if [s["segment"] for s in segments] != list(range(1, len(segments) + 1)):
+            report.add(
+                BROKEN,
+                "segment-numbering",
+                f"shard {shard['shard']}'s segments are not numbered from one without a gap",
+            )
+        if segments and segments[0]["chain_before"] == bytes(HASH_BYTES):
+            report.add(
+                BROKEN,
+                "first-segment-start",
+                f"shard {shard['shard']} begins at a zero chain head, which no journal "
+                "produces",
+            )
+
         previous = None
         for segment in segments:
             report.segments_checked += 1
             bodies = records_for.get((segment["shard"], segment["segment"]))
             if bodies is None:
                 report.add(
-                    WEAK,
+                    BROKEN,
                     "records-present",
-                    f"segment {segment['segment']} carries no records, so only its "
-                    "manifest was checked",
+                    f"segment {segment['segment']} has no records in the pack",
                 )
             else:
-                check_segment(segment, bodies, report)
+                check_segment(header["tenant"], segment, bodies, report)
 
             if previous is not None and previous["chain_after"] != segment["chain_before"]:
                 report.add(
@@ -592,7 +666,7 @@ def verify(raw):
                 f"shard {shard['shard']}'s root is not the root of its segments",
             )
         store_leaves.append(
-            shard_leaf(shard["shard"], len(segments), shard["root"])
+            shard_leaf(shard["shard"], shard["segment_count"], shard["root"])
         )
 
     if merkle_root(store_leaves) != header["store_root"]:
@@ -642,7 +716,7 @@ def verify(raw):
     return report
 
 
-def check_segment(segment, bodies, report):
+def check_segment(tenant, segment, bodies, report):
     if len(bodies) != segment["records"]:
         report.add(
             BROKEN,
@@ -664,10 +738,34 @@ def check_segment(segment, bodies, report):
                 f"a record in segment {segment['segment']} does not decode: {exc}",
             )
             return
+        # Where the record says it stands, which a journal checks as it reads.
+        if (f["shard"], f["segment_id"]) != (segment["shard"], segment["segment"]):
+            report.add(
+                BROKEN,
+                "record-owner",
+                f"a record in shard {segment['shard']} segment {segment['segment']} says "
+                f"it is of shard {f['shard']} segment {f['segment_id']}",
+            )
+        if f["prev_hash"] != link:
+            report.add(
+                BROKEN,
+                "record-chain",
+                f"a record in segment {segment['segment']} names another link before it "
+                "than the one that is there",
+            )
         link = chain_step(link, f["seq"], body)
         links.append(link)
         fields.append(f)
         report.records_checked += 1
+
+    foreign = sum(f["tenant"] != tenant for f in fields)
+    if foreign:
+        report.add(
+            WEAK,
+            "record-tenant",
+            f"{foreign} records of segment {segment['segment']} name another tenant "
+            f"than the pack's {tenant!r}",
+        )
 
     if links and link != segment["chain_after"]:
         report.add(
@@ -687,6 +785,19 @@ def check_segment(segment, bodies, report):
             BROKEN,
             "history-root",
             f"segment {segment['segment']}'s history root is not the root of its links",
+        )
+
+    # The declared span decides which queries skip a segment, and the party being
+    # audited declares it.
+    times = [f["recorded_at"] for f in fields] or [0]
+    if (min(times), max(times)) != (
+        segment["first_recorded_at"],
+        segment["last_recorded_at"],
+    ):
+        report.add(
+            BROKEN,
+            "time-span",
+            f"segment {segment['segment']}'s declared time span is not its records'",
         )
 
     # Contiguous FROM ONE, not merely increasing. One segment is one journal file

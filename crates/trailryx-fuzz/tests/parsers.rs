@@ -15,6 +15,7 @@ use trailryx_record::{
     AgentId, Algorithms, Basis, EventType, Hash, MapperVersion, Outcome, Record, RecordId, RunId,
     SegmentId, Severity, ShardIx, TenantId, Timestamp, Untrusted,
 };
+use trailryx_sim::{Rng, SimRng};
 
 /// A real record, so the corpus for the wire format is something the wire format
 /// accepts. Five targets started out with corpora made of zero bytes, and the
@@ -46,6 +47,139 @@ fn record() -> Record {
         algorithms: Algorithms::default(),
         mapper: MapperVersion(1),
     }
+}
+
+/// A record with every optional field there or not, and numbers of every length.
+fn any_record(rng: &mut SimRng) -> Record {
+    use trailryx_record::{
+        DelegationProof, ErrorCode, IssuerId, KeyThumbprint, ModelId, PayloadClass, PayloadRef,
+        PolicyVersion, PrincipalId, SigAlg, TokenId, ToolName, Verdict,
+    };
+    fn pick<T: Copy>(rng: &mut SimRng, from: &[T]) -> T {
+        from[(rng.next_u64() % from.len() as u64) as usize]
+    }
+    fn some<T>(rng: &mut SimRng, value: impl FnOnce(&mut SimRng) -> T) -> Option<T> {
+        (rng.next_u64() & 1 == 1).then(|| value(rng))
+    }
+    let number = |rng: &mut SimRng| rng.next_u64() >> (rng.next_u64() % 64);
+    let hash = |rng: &mut SimRng| Hash([0u8; 48].map(|_| rng.next_u64() as u8));
+    let who = |n: u64| {
+        (0..n % 3)
+            .map(|i| PrincipalId::parse(format!("user://acme.example/{i}")).expect("a principal"))
+            .collect::<Vec<_>>()
+    };
+    let mut r = record();
+    r.id = RecordId((u128::from(rng.next_u64()) << 64) | u128::from(rng.next_u64()));
+    r.shard = ShardIx(rng.next_u64() as u16);
+    r.agent_id = AgentId::parse(format!("agent://acme.example/{}", number(rng))).expect("an agent");
+    r.run_id = RunId::parse(format!("run-{}", number(rng))).expect("a run");
+    r.parent_run_id = some(rng, |_| RunId::parse("run-0").expect("a run"));
+    r.on_behalf_of = who(rng.next_u64());
+    r.occurred_at = Untrusted::new(Timestamp(number(rng)));
+    r.decided_at = some(rng, |rng| Untrusted::new(Timestamp(number(rng))));
+    r.recorded_at = Timestamp(number(rng));
+    r.knowledge_as_of = some(rng, |rng| Timestamp(number(rng)));
+    r.clock_skew_nanos = some(rng, number);
+    r.event_type = pick(rng, EventType::ALL);
+    r.severity = pick(rng, Severity::ALL);
+    r.basis = Basis {
+        policy_version: some(rng, |_| PolicyVersion::parse("p-7").expect("a policy")),
+        budget_remaining_micros: some(rng, |rng| number(rng) as i64),
+        memory_ref: some(rng, hash),
+        model: some(rng, |_| ModelId::parse("a-model").expect("a model")),
+        temperature_milli: some(rng, |rng| rng.next_u64() as u16),
+        max_tokens: some(rng, |rng| rng.next_u64() as u32),
+        prompt_hash: some(rng, hash),
+        tool_manifest: (0..rng.next_u64() % 3)
+            .map(|i| ToolName::parse(format!("tool-{i}")).expect("a tool"))
+            .collect(),
+        identity_chain: who(rng.next_u64()),
+        delegation_proof: some(rng, |rng| DelegationProof {
+            jti: TokenId::parse("jti-1").expect("a token"),
+            jkt: KeyThumbprint::parse("thumbprint").expect("a thumbprint"),
+            iss: IssuerId::parse("https://issuer.example").expect("an issuer"),
+            exp: Timestamp(number(rng)),
+        }),
+    };
+    r.caused_by = (0..rng.next_u64() % 3)
+        .map(|_| RecordId(u128::from(rng.next_u64())))
+        .collect();
+    r.outcome = Outcome {
+        verdict: some(rng, |rng| pick(rng, Verdict::ALL)),
+        error: some(rng, |rng| pick(rng, ErrorCode::ALL)),
+        latency_micros: some(rng, number),
+        tokens_in: some(rng, |rng| rng.next_u64() as u32),
+        tokens_out: some(rng, |rng| rng.next_u64() as u32),
+        cost_micros: some(rng, |rng| number(rng) as i64),
+    };
+    r.payload = some(rng, |rng| PayloadRef {
+        hash: hash(rng),
+        size_bytes: number(rng),
+        class: pick(rng, PayloadClass::ALL),
+        key_id: hash(rng),
+    });
+    r.seq = number(rng);
+    r.prev_hash = hash(rng);
+    r.segment_id = SegmentId(number(rng));
+    r.algorithms.signature = pick(rng, SigAlg::ALL);
+    r.mapper = MapperVersion(rng.next_u64() as _);
+    r
+}
+
+/// The offline verifier walks a record by a transcription of the journal's writing
+/// order. Here the two are the real ones: what the journal writes, in either body
+/// version, the verifier reads as the same record, and bytes the journal's own reader
+/// takes, the verifier takes too.
+#[test]
+fn the_verifier_reads_a_record_as_the_journal_wrote_it() {
+    use trailryx_journal::wire::{decode_record_at, encode_record};
+    use trailryx_verify::record::fields;
+    let mut rng = SimRng::new(58);
+    let (mut first, mut altered) = (0, 0);
+    for _ in 0..4_000 {
+        let r = any_record(&mut rng);
+        let bytes = encode_record(&r);
+        let mut bodies = vec![(2, bytes.clone())];
+        if r.basis.delegation_proof.is_none() {
+            // The first body version is the second without its last, absent, field.
+            bodies.push((1, bytes[..bytes.len() - 1].to_vec()));
+            first += 1;
+        }
+        for (version, body) in bodies {
+            assert_eq!(decode_record_at(&body, version).as_ref(), Ok(&r));
+            let f = fields(&body).expect("the verifier reads what the journal wrote");
+            assert_eq!(
+                (f.id, f.recorded_at, f.seq),
+                (r.id.0, r.recorded_at.as_nanos(), r.seq)
+            );
+            assert_eq!(
+                (f.agent_id.as_str(), f.run_id.as_str()),
+                (r.agent_id.as_str(), r.run_id.as_str())
+            );
+            assert_eq!(
+                (f.tenant.as_str(), f.shard, f.segment_id, f.prev_hash),
+                (
+                    r.tenant.as_str(),
+                    u64::from(r.shard.0),
+                    r.segment_id.0,
+                    r.prev_hash.0
+                )
+            );
+            for _ in 0..8 {
+                let mut b = body.clone();
+                let at = (rng.next_u64() % b.len() as u64) as usize;
+                b[at] = rng.next_u64() as u8;
+                if decode_record_at(&b, version).is_ok() {
+                    altered += 1;
+                    assert!(
+                        fields(&b).is_ok(),
+                        "the journal reads byte {at} and it does not"
+                    );
+                }
+            }
+        }
+    }
+    assert!(first > 1_000 && altered > 1_000, "{first} {altered}");
 }
 
 fn manifest() -> trailryx_index::SegmentManifest {

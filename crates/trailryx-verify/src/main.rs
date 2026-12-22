@@ -24,8 +24,8 @@ Prints what it found and exits 0 only if the pack verifies.
 
 Exit codes:
   0   verified
-  1   read, and did not verify
-  2   could not be read at all, or the arguments were wrong
+  1   did not verify, or is not an evidence pack
+  2   the file could not be opened, or the arguments were wrong
 
 The version matters when reporting a result: this binary is built
 reproducibly, so a digest is only meaningful next to the version that

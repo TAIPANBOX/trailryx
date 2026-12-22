@@ -38,6 +38,8 @@ overflow-checks = true
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
+# `cfg(kani)` holds the proofs in crates/trailryx-verify/src/record.rs; only `cargo kani` sets it.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

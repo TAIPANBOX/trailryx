@@ -1,0 +1,74 @@
+# The offline verifiers against their reference model (CLAUDE.md invariant 58).
+#
+# A workflow of its own and not a step of ci.yml, for two reasons. The crate has no
+# dependencies, so this answers in minutes where the whole gate takes much longer.
+# And the hook and ci.yml run the same checks, counted by scripts/gate-count.sh:
+# the model's tests are in both already, inside `cargo test`, while the proofs and
+# the planted faults below need a tool and minutes a push should not cost.
+name: verify-model
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - crates/trailryx-verify/**
+      - crates/trailryx-journal/src/wire.rs
+      - crates/trailryx-journal/src/journal.rs
+      - verifier-py/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - scripts/verify-mutants.py
+      - .github/workflows/verify-model.yml
+
+permissions:
+  contents: read
+
+# A new commit in a pull request cancels that pull request's older run; a run on
+# main gets a group of its own and is never cancelled (estate-gates C30).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  model:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: both verifiers say what the rules say
+        run: |
+          set -o pipefail
+          cargo test -p trailryx-verify --test it --no-fail-fast -- model:: 2>&1 | tee "$RUNNER_TEMP/model.txt"
+          # A filter that matches nothing also exits 0.
+          grep -F "test result: ok. 3 passed" "$RUNNER_TEMP/model.txt"
+      - name: a planted fault turns it red
+        run: python3 -B scripts/verify-mutants.py
+
+  proofs:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Kani brings its own pinned nightly.
+      - name: Kani
+        run: |
+          cargo install kani-verifier --version 0.68.0 --locked --quiet
+          cargo kani setup
+      - name: the proofs hold for every value
+        run: |
+          set -o pipefail
+          cargo kani -p trailryx-verify 2>&1 | tee "$RUNNER_TEMP/kani.txt"
+          # A run that found no proof also exits 0, so the count is part of the check.
+          want=$(grep -c '#\[kani::proof\]' crates/trailryx-verify/src/record.rs)
+          test "$want" -gt 0
+          grep -F "Complete - $want successfully verified harnesses, 0 failures, $want total." "$RUNNER_TEMP/kani.txt"
+      - name: a planted fault breaks the proof that names it
+        run: python3 -B scripts/verify-mutants.py proofs

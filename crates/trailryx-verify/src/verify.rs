@@ -429,6 +429,30 @@ fn check_segment(pack: &Pack, segment: &Segment, report: &mut Report) {
     let mut link = segment.chain_before;
     let mut links = Vec::with_capacity(parsed.len());
     for (i, (f, bytes)) in parsed.iter().zip(&set.records).enumerate() {
+        // A record repeats where it stands, and the journal refuses one that repeats
+        // it wrong. The chain covers those bytes whatever they say, so without this a
+        // pack could hold, under VERIFIED, a record that names another shard's
+        // segment, or a predecessor that never was.
+        if f.shard != u64::from(segment.shard) || f.segment_id != segment.segment {
+            report.broken(
+                "record-owner",
+                format!(
+                    "record {i} of shard {} segment {} says it is of shard {} segment {}",
+                    segment.shard, segment.segment, f.shard, f.segment_id
+                ),
+            );
+        }
+        if f.prev_hash != link {
+            report.broken(
+                "record-chain",
+                format!(
+                    "record {i} of segment {} names {} as the link before it, which is {}",
+                    segment.segment,
+                    hex(&f.prev_hash),
+                    hex(&link)
+                ),
+            );
+        }
         link = chain_step(&link, f.seq, bytes);
         links.push(link);
         // Contiguous from one, not merely increasing.
@@ -455,6 +479,23 @@ fn check_segment(pack: &Pack, segment: &Segment, report: &mut Report) {
         }
     }
     report.records_checked += parsed.len() as u64;
+
+    // Told and not condemned: a journal takes any tenant, and a pack carries whole
+    // segments. But a reader of a pack for one tenant should know whose it holds.
+    let foreign = parsed
+        .iter()
+        .filter(|f| f.tenant != pack.header.tenant)
+        .count();
+    if foreign > 0 {
+        report.weak(
+            "record-tenant",
+            format!(
+                "{foreign} records of segment {} name another tenant than the pack's {}",
+                segment.segment,
+                quoted(&pack.header.tenant)
+            ),
+        );
+    }
 
     // Unconditionally, including for a segment with no records. `link` starts at
     // `chain_before`, so an empty segment is required to declare

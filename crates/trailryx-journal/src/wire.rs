@@ -42,6 +42,13 @@ pub const FRAME_MAGIC: u8 = 0xA7;
 /// store whose whole claim is tamper-evidence cannot rewrite its own history to
 /// add a field, and a migration that did would be indistinguishable from the
 /// tampering the chain exists to catch. So the migration lives in the reader.
+///
+/// Moving it moves the evidence pack's version too (`trailryx_store::evidence::VERSION`
+/// and both verifiers): they read a body to its end, so one they do not know has to be
+/// "too new" by the pack's version and not a record that does not decode. A verifier up
+/// to 1.8.0 does worse and passes over the new field in silence. A pack does not say
+/// which version a body has either, so a new one must be tellable from 1 and 2 by
+/// reading it, or the record section must start to say.
 pub const FRAME_VERSION: u8 = 2;
 
 /// The oldest frame this reader accepts.
