@@ -26,7 +26,7 @@
 //! is the tamper-evidence, and storing it per record is deliberate: it makes
 //! every record verifiable on its own, without replaying the file from the top.
 
-use trailryx_crypto::chain_step;
+use trailryx_crypto::{chain_step, digests_equal};
 use trailryx_record::{AgentId, ids::IdError};
 use trailryx_record::{
     Algorithms, Basis, DelegationProof, ErrorCode, EventType, HASH_BYTES, Hash, HashAlg, IssuerId,
@@ -507,7 +507,7 @@ pub fn encode_record_under(rec: &Record, prev: Hash, link: Hash) -> Option<Vec<u
     (OLDEST_FRAME_VERSION..=FRAME_VERSION)
         .rev()
         .filter_map(|version| encode_record_at(rec, version))
-        .find(|body| chain_step(prev, rec.seq, body) == link)
+        .find(|body| digests_equal(&chain_step(prev, rec.seq, body), &link))
 }
 
 fn id<T>(field: &'static str, r: Result<T, IdError>) -> WireResult<T> {

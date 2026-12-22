@@ -101,7 +101,9 @@ fn the_next_run_continues_from_the_head_the_last_one_returned() {
     let (first, head) = run(Hash::ZERO, 1, 3);
     let accepted = accept_from(Hash::ZERO, SHARD, &first).expect("the first run verifies");
     let (second, _) = run(accepted.head, 4, 3);
-    let next = accept_from(accepted.head, SHARD, &second).expect("the second run continues it");
+    let next = accepted
+        .accept_next(SHARD, &second)
+        .expect("the second run continues it");
     assert_eq!(next.last_seq, 6);
     assert_eq!(head, accepted.head);
 }
@@ -302,7 +304,10 @@ fn a_record_only_one_version_can_hold_leaves_one_head() {
     let accepted = accept_from(Hash::ZERO, SHARD, &records).expect("one record links up");
     assert_eq!(accepted.other_head, None);
 
-    let (records, _) = run_written_as(&[2]);
+    // With nothing before it to go on, the head offered first is this build's version.
+    let (records, heads) = run_written_as(&[2]);
+    let (_, older) = run_written_as(&[1]);
     let accepted = accept_from(Hash::ZERO, SHARD, &records).expect("one record links up");
-    assert!(accepted.other_head.is_some());
+    assert_eq!(accepted.head, heads[0]);
+    assert_eq!(accepted.other_head, Some(older[0]));
 }

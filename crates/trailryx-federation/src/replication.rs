@@ -121,6 +121,10 @@ pub struct Accepted {
 
 impl Accepted {
     /// Verify the run after this one, from whichever of the two heads it continues.
+    ///
+    /// A receiver that restarts has to have kept `other_head` as well as `head`: every
+    /// field here is public so that this value can be stored and put back. A refusal
+    /// names `head` as the one expected.
     pub fn accept_next(&self, shard: ShardIx, records: &[Record]) -> Result<Accepted, Refusal> {
         let head = match (self.other_head, records.first()) {
             (Some(other), Some(first)) if digests_equal(&first.prev_hash, &other) => other,
@@ -135,6 +139,10 @@ impl Accepted {
 /// This is the check worth having. The first link is not a claim here: it must
 /// equal `head`, so the run has to continue a history the receiver can already
 /// account for.
+///
+/// For the run after one this module accepted, use [`Accepted::accept_next`]. `head`
+/// here is one hash, and when that run left two possible heads, passing the wrong one
+/// refuses an honest peer as [`Refusal::NotAContinuation`].
 pub fn accept_from(head: Hash, shard: ShardIx, records: &[Record]) -> Result<Accepted, Refusal> {
     let first = records.first().ok_or(Refusal::Empty)?;
     if !digests_equal(&first.prev_hash, &head) {
@@ -201,7 +209,8 @@ fn walk(shard: ShardIx, records: &[Record]) -> Result<Accepted, Refusal> {
         before = version;
         // Bytes produced here, never taken from the wire. See the module note:
         // a link that travelled with the record would be the sender vouching
-        // for itself.
+        // for itself. Any mix of versions is taken, a later record in the older one
+        // included: a build rolled back between two segments writes exactly that.
         heads = (OLDEST_FRAME_VERSION..=FRAME_VERSION)
             .rev()
             .filter_map(|v| Some((v, encode_record_at(record, v)?)))

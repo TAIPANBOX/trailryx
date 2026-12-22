@@ -1396,7 +1396,9 @@ Stated so the absence is visible rather than inferred:
   a fabricated chain is internally consistent: that is what a chain is. This is a
   limit of the problem, not of the code, and it is why the weaker entry point has a
   name rather than a flag. `accept_from`, which every receiver that already knows the
-  shard should use, has no such gap.
+  shard should use, has no such gap. The run after an accepted one goes through
+  `accept_next`, because the last record of a run does not say which body version it
+  was chained in and two heads may be possible.
 
   Two things this rests on and does not itself prove: that both sides encode a record
   to the same bytes in each body version (invariant 7 freezes the format;

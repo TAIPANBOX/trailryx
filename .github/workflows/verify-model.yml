@@ -1,9 +1,9 @@
 # The offline verifiers against their reference model (CLAUDE.md invariant 58), and
 # whoever writes a record again against the bytes its link covers (invariant 59).
 #
-# A workflow of its own and not a step of ci.yml, for two reasons. The crate has no
-# dependencies, so this answers in minutes where the whole gate takes much longer.
-# And the hook and ci.yml run the same checks, counted by scripts/gate-count.sh:
+# A workflow of its own and not a step of ci.yml, for two reasons. The crates it
+# builds have no outside dependencies, so this answers in minutes where the whole gate
+# takes much longer. And the hook and ci.yml run the same checks, counted by scripts/gate-count.sh:
 # the model's tests are in both already, inside `cargo test`, while the proofs and
 # the planted faults below need a tool and minutes a push should not cost.
 name: verify-model
@@ -14,11 +14,11 @@ on:
   pull_request:
     paths:
       - crates/trailryx-verify/**
-      - crates/trailryx-journal/src/wire.rs
-      - crates/trailryx-journal/src/journal.rs
-      - crates/trailryx-store/src/evidence.rs
-      - crates/trailryx-store/src/tier.rs
-      - crates/trailryx-federation/src/replication.rs
+      - crates/trailryx-journal/**
+      - crates/trailryx-store/**
+      - crates/trailryx-federation/**
+      - crates/trailryx-index/src/segment.rs
+      - crates/trailryx-crypto/src/chain.rs
       - verifier-py/**
       - Cargo.toml
       - Cargo.lock

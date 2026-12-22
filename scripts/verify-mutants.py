@@ -2,8 +2,8 @@
 """The verifiers' model and proofs, and the tests of whoever writes a record again,
 held to be able to fail (CLAUDE.md invariants 58 and 59).
 
-Each fault below is planted alone in the verifier (or in the Python one, or in the
-code a proof is about), and the check named with it has to go red. A fault nothing
+Each fault below is planted alone in the verifier (or in the Python one, in the code a
+proof is about, or in the code that writes a record again), and the check named with it has to go red. A fault nothing
 notices is a rule nothing holds. The text to break must be there exactly once, a
 fault that does not build proves nothing, and the tree is put back after each.
 
@@ -121,13 +121,14 @@ WRITERS = [
     ((WIRE, "    if version >= 2 {\n        w.opt(", "    if version >= 1 {\n        w.opt("), "journal", AGAIN),
     ((WIRE, "(known && fits)", "known"), "journal", UNHELD),
     ((WIRE, "(known && fits)", "fits"), "journal", UNHELD),
-    ((WIRE, ".find(|body| chain_step(prev, rec.seq, body) == link)", ".next()"), "journal", AGAIN),
+    ((WIRE, ".find(|body| digests_equal(&chain_step(prev, rec.seq, body), &link))", ".next()"), "journal", AGAIN),
     ((EVIDENCE, "body.unwrap_or_else(|| encode_record(record))", "body.map_or_else(|| encode_record(record), |_| encode_record(record))"), "store", PACKED),
     ((EVIDENCE, "            prev = link;\n", "            prev = record.prev_hash;\n"), "store", PACKED),
     ((TIER, ".map(|(_, body)| body)", ".map(|(r, _)| Some(trailryx_journal::wire::encode_record(r)))"), "store", "a_segment_an_older_build_chained_comes_back_from_the_store"),
     ((TIER, ".map(|(_, body)| body)", ".map(|(r, body)| body.or_else(|| Some(trailryx_journal::wire::encode_record(r))))"), "store", "a_segment_that_could_not_be_read_back_is_not_published"),
     ((REPLICATION, "heads = (OLDEST_FRAME_VERSION..=FRAME_VERSION)", "heads = (OLDEST_FRAME_VERSION + 1..=FRAME_VERSION)"), "federation", OLDER_RUN),
     ((REPLICATION, "        before = version;\n", "        let _ = version;\n"), "federation", OLDER_RUN),
+    ((REPLICATION, "vec![(FRAME_VERSION, records[0].prev_hash)]", "vec![(OLDEST_FRAME_VERSION, records[0].prev_hash)]"), "federation", "a_record_only_one_version_can_hold_leaves_one_head"),
     ((REPLICATION, "other_head: heads.get(1).map(|(_, head)| *head)", "other_head: None"), "federation", SETTLED),
     ((REPLICATION, "&other) => other,", "&other) => self.head,"), "federation", SETTLED),
     ((REPLICATION, ".find(|(_, head)| digests_equal(&record.prev_hash, head))", ".next()"), "federation", OLDER_RUN),

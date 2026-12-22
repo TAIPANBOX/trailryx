@@ -38,7 +38,7 @@ use trailryx_contracts::ObjectStore;
 use trailryx_crypto::chain_step;
 use trailryx_index::segment::Segment;
 use trailryx_index::{SealError, SegmentManifest};
-use trailryx_journal::wire::{decode_record, decode_record_at};
+use trailryx_journal::wire::{OLDEST_FRAME_VERSION, decode_record, decode_record_at};
 use trailryx_record::{Hash, Record, SegmentId, ShardIx};
 
 use crate::cold::{self, ColdError};
@@ -237,7 +237,7 @@ impl<O: ObjectStore> Tier<O> {
             // attempt and the fallback is only paid by an archive older than
             // this build.
             let record = decode_record(bytes)
-                .or_else(|_| decode_record_at(bytes, 1))
+                .or_else(|_| decode_record_at(bytes, OLDEST_FRAME_VERSION))
                 .map_err(|_| TierError::Undecodable)?;
             // Recomputed rather than stored: a link that travelled with the record
             // would be a claim by whoever wrote the object, and this is the one
