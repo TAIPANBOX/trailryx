@@ -44,3 +44,27 @@ jobs:
           cargo test -p trailryx-verify --test it --no-fail-fast -- model:: 2>&1 | tee "$RUNNER_TEMP/model.txt"
           # A filter that matches nothing also exits 0.
           grep -F "test result: ok. 3 passed" "$RUNNER_TEMP/model.txt"
+      - name: a planted fault turns it red
+        run: python3 -B scripts/verify-mutants.py
+
+  proofs:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Kani brings its own pinned nightly.
+      - name: Kani
+        run: |
+          cargo install kani-verifier --version 0.68.0 --locked --quiet
+          cargo kani setup
+      - name: the proofs hold for every value
+        run: |
+          set -o pipefail
+          cargo kani -p trailryx-verify 2>&1 | tee "$RUNNER_TEMP/kani.txt"
+          # A run that found no proof also exits 0, so the count is part of the check.
+          want=$(grep -c '#\[kani::proof\]' crates/trailryx-verify/src/record.rs)
+          test "$want" -gt 0
+          grep -F "Complete - $want successfully verified harnesses, 0 failures, $want total." "$RUNNER_TEMP/kani.txt"
+      - name: a planted fault breaks the proof that names it
+        run: python3 -B scripts/verify-mutants.py proofs

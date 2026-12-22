@@ -959,7 +959,13 @@ fn tamper(rng: &mut Rng, p: &mut Pack, which: usize) {
             }
             p.extra.push(framed(1, &header_body(&other)));
         }
-        26 => match rng.below(3) {
+        26 => match rng.below(4) {
+            3 => {
+                // A signature this build cannot check is only weak. Two are not a pack.
+                let body = [&4u32.to_be_bytes()[..], b"none", &[0; 8]].concat();
+                p.extra.push(framed(5, &body));
+                p.extra.push(framed(5, &body));
+            }
             0 => p.extra.push(framed(3, &segment_body(&p.segments[g]))),
             1 => p.extra.push(framed(4, &set_body(&p.sets[r]))),
             _ => p.extra.push(framed(8 + rng.below(200) as u8, &[])),

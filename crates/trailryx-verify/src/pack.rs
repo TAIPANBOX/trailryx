@@ -63,6 +63,19 @@ pub enum PackError {
     NotUtf8(&'static str),
     SectionOverrun(&'static str),
     Missing(&'static str),
+    /// Bytes no journal and no builder writes, where they would mean the same as
+    /// bytes one does. Two spellings of one record are two records to a hash.
+    NotCanonical(&'static str),
+    /// Bytes after the end of the thing that holds them.
+    ///
+    /// Nothing in a pack may go unread: a pack called VERIFIED carries that word
+    /// over everything in the file.
+    Unread(&'static str),
+    /// Two of something a pack has one of.
+    ///
+    /// The last one used to win in silence, so a pack could carry a header or a
+    /// signature that no check looked at.
+    Repeated(&'static str),
     /// The pack spells one thing twice.
     ///
     /// A format with no two spellings of anything has to enforce that, and this
@@ -88,6 +101,9 @@ impl std::fmt::Display for PackError {
             Self::NotUtf8(what) => write!(f, "{what} is not valid UTF-8"),
             Self::SectionOverrun(what) => write!(f, "{what} reads past its own section"),
             Self::Missing(what) => write!(f, "the pack has no {what}"),
+            Self::NotCanonical(what) => write!(f, "{what}, which no journal writes"),
+            Self::Unread(what) => write!(f, "{what} goes on after its end, and nobody reads it"),
+            Self::Repeated(what) => write!(f, "the pack has two of {what}"),
             Self::Duplicate {
                 what,
                 shard,
@@ -389,7 +405,11 @@ impl Pack {
             let mut s = Reader::new(body);
 
             match kind {
-                SECTION_HEADER => header = Some(parse_header(&mut s)?),
+                SECTION_HEADER => {
+                    if header.replace(parse_header(&mut s)?).is_some() {
+                        return Err(PackError::Repeated("the header"));
+                    }
+                }
                 SECTION_SHARD => {
                     let shard = parse_shard(&mut s)?;
                     if shards.iter().any(|d: &Shard| d.shard == shard.shard) {
@@ -429,7 +449,11 @@ impl Pack {
                     }
                     record_sets.push(set);
                 }
-                SECTION_SIGNATURE => signature = Some(parse_signature(&mut s)?),
+                SECTION_SIGNATURE => {
+                    if signature.replace(parse_signature(&mut s)?).is_some() {
+                        return Err(PackError::Repeated("the signature"));
+                    }
+                }
                 SECTION_WITNESS => witnesses.push(parse_witness(&mut s)?),
                 SECTION_ANCHOR => {
                     let anchor = parse_anchor(&mut s)?;
@@ -460,6 +484,9 @@ impl Pack {
             if !s.is_empty() {
                 return Err(PackError::SectionOverrun("a section"));
             }
+        }
+        if !r.is_empty() {
+            return Err(PackError::Unread("the pack"));
         }
 
         Ok(Self {
