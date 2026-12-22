@@ -1396,11 +1396,14 @@ Stated so the absence is visible rather than inferred:
   a fabricated chain is internally consistent: that is what a chain is. This is a
   limit of the problem, not of the code, and it is why the weaker entry point has a
   name rather than a flag. `accept_from`, which every receiver that already knows the
-  shard should use, has no such gap.
+  shard should use, has no such gap. The run after an accepted one goes through
+  `accept_next`, because the last record of a run does not say which body version it
+  was chained in and two heads may be possible.
 
   Two things this rests on and does not itself prove: that both sides encode a record
-  to the same bytes (invariant 7 freezes the format; `encoding_is_canonical` in
-  `trailryx-journal` tests it), and that protobuf does not move a byte on the way
+  to the same bytes in each body version (invariant 7 freezes the format;
+  `encoding_is_canonical` in `trailryx-journal` tests it, and invariant 59 says how
+  the version is found), and that protobuf does not move a byte on the way
   (`replication_over_the_wire` tests exactly that, because a lossy codec would report
   a broken chain rather than reporting itself).
 - **A machine dying rather than a process.** Every kill run above is a `SIGKILL`,

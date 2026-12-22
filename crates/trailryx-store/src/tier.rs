@@ -38,10 +38,11 @@ use trailryx_contracts::ObjectStore;
 use trailryx_crypto::chain_step;
 use trailryx_index::segment::Segment;
 use trailryx_index::{SealError, SegmentManifest};
-use trailryx_journal::wire::{decode_record, decode_record_at};
+use trailryx_journal::wire::{OLDEST_FRAME_VERSION, decode_record, decode_record_at};
 use trailryx_record::{Hash, Record, SegmentId, ShardIx};
 
 use crate::cold::{self, ColdError};
+use crate::evidence::chained_bodies;
 use crate::query::{Answer, Query, query_segment};
 use crate::seal::SealedSegment;
 
@@ -79,6 +80,9 @@ pub enum TierError {
         published: Box<SegmentManifest>,
         recomputed: Box<SegmentManifest>,
     },
+    /// A record of the segment does not encode to the bytes its chain link covers, so
+    /// what would be published could never be warmed again.
+    NotWhatWasChained,
     /// The records cannot be sealed into a segment at all.
     Seal(SealError),
 }
@@ -96,6 +100,10 @@ impl std::fmt::Display for TierError {
                 "the body fetched for segment {} does not rebuild the manifest that was \
                  published for it, so those bytes are not the ones that were sealed",
                 published.segment.0
+            ),
+            Self::NotWhatWasChained => f.write_str(
+                "a record of this segment does not encode to the bytes its chain link covers, \
+                 so what would be published could never be read back",
             ),
             Self::Seal(e) => write!(f, "the fetched records do not form a segment: {e:?}"),
         }
@@ -152,12 +160,10 @@ impl<O: ObjectStore> Tier<O> {
     /// segment from memory before the store has it is how a segment stops existing.
     pub fn publish(&mut self, sealed: &SealedSegment, attempts: u32) -> Result<(), TierError> {
         let manifest = sealed.manifest().clone();
-        let bodies: Vec<Vec<u8>> = sealed
-            .segment
-            .records()
-            .iter()
-            .map(trailryx_journal::wire::encode_record)
-            .collect();
+        let bodies: Vec<Vec<u8>> = chained_bodies(&sealed.segment)
+            .map(|(_, body)| body)
+            .collect::<Option<_>>()
+            .ok_or(TierError::NotWhatWasChained)?;
         cold::publish_segment(&mut self.cold, &manifest, &bodies, attempts)
             .map_err(TierError::Cold)?;
 
@@ -231,7 +237,7 @@ impl<O: ObjectStore> Tier<O> {
             // attempt and the fallback is only paid by an archive older than
             // this build.
             let record = decode_record(bytes)
-                .or_else(|_| decode_record_at(bytes, 1))
+                .or_else(|_| decode_record_at(bytes, OLDEST_FRAME_VERSION))
                 .map_err(|_| TierError::Undecodable)?;
             // Recomputed rather than stored: a link that travelled with the record
             // would be a claim by whoever wrote the object, and this is the one

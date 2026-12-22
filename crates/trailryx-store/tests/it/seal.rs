@@ -4,16 +4,20 @@
 //! test made up. These tests take the real write path, seal what it produced,
 //! and check that the proofs are about the records actually on disk.
 
-use trailryx_crypto::Sha384;
+use trailryx_contracts::fakes::MemoryObjectStore;
+use trailryx_crypto::{Sha384, chain_step};
 use trailryx_index::completeness::Dimension;
+use trailryx_index::segment::Segment;
 use trailryx_journal::journal::ChainStart;
 use trailryx_journal::journal::{Appended, Journal, JournalError};
+use trailryx_journal::wire::encode_record;
 use trailryx_record::{
     AgentId, Algorithms, Basis, EventType, Hash, MapperVersion, Outcome, Record, RecordId, RunId,
     SegmentId, Severity, ShardIx, TenantId, Timestamp, Untrusted, Verdict,
 };
 use trailryx_sim::{Io, IoFaults, SimClock, SimIo};
-use trailryx_store::{SealOutcome, StoreError, seal_segment};
+use trailryx_store::tier::{Policy, Tier, TierError};
+use trailryx_store::{SealOutcome, SealedSegment, StoreError, seal_segment};
 
 fn rec(n: u128, at: u64) -> Record {
     Record {
@@ -309,4 +313,61 @@ fn a_file_cannot_be_re_pointed_at_a_different_predecessor() {
         before,
         "the record was deleted by the attempt to re-point the file"
     );
+}
+
+/// The first segment of a shard over these records and the links beside them.
+fn sealed_over(records: &[(Record, Hash)]) -> SealedSegment {
+    SealedSegment {
+        segment: Segment::seal(SegmentId(1), ShardIx(0), Hash::ZERO, records)
+            .expect("records seal into a segment"),
+        records: records.len() as u64,
+        chain_after: records.last().expect("a record").1,
+    }
+}
+
+/// A segment sealed over a journal an older build wrote: the links cover version one
+/// bodies, so version one bodies are what has to be published.
+#[test]
+fn a_segment_an_older_build_chained_comes_back_from_the_store() {
+    let mut records = Vec::new();
+    let mut link = Hash::ZERO;
+    for seq in 1..=4u64 {
+        let mut r = rec(u128::from(seq), 1_000 + seq);
+        (r.seq, r.prev_hash) = (seq, link);
+        let mut bytes = encode_record(&r);
+        if seq < 3 {
+            // Version one is version two without its last, absent, field.
+            assert_eq!(bytes.pop(), Some(0));
+        }
+        link = chain_step(link, seq, &bytes);
+        records.push((r, link));
+    }
+    let sealed = sealed_over(&records);
+    let mut tier = Tier::new(MemoryObjectStore::default(), Policy { keep_hot: 0 });
+    tier.publish(&sealed, 1).expect("published");
+    let warmed = tier
+        .warm(ShardIx(0), SegmentId(1))
+        .expect("what was published reads back");
+    assert_eq!(warmed.manifest(), sealed.manifest());
+    assert_eq!(warmed.records(), sealed.segment.records());
+}
+
+/// Publishing drops the local copy, so an object nobody could read back is refused before
+/// it is written.
+#[test]
+fn a_segment_that_could_not_be_read_back_is_not_published() {
+    let mut r = rec(1, 1_000);
+    r.seq = 1;
+    let link = chain_step(Hash::ZERO, 1, b"bytes no version of this record has");
+    let sealed = sealed_over(&[(r, link)]);
+    let mut tier = Tier::new(MemoryObjectStore::default(), Policy { keep_hot: 0 });
+    let refused = tier
+        .publish(&sealed, 1)
+        .expect_err("it could not be warmed");
+    assert_eq!(refused, TierError::NotWhatWasChained);
+    assert!(refused.to_string().contains("never be read back"));
+    assert!(matches!(
+        tier.warm(ShardIx(0), SegmentId(1)),
+        Err(TierError::NotPublished)
+    ));
 }

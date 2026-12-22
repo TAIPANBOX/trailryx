@@ -7,7 +7,7 @@
 ![Stage](https://img.shields.io/badge/stage-13%20of%2013-blue.svg)
 ![Core](https://img.shields.io/badge/core-frozen-success.svg)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B%2C%20SQL%20facade%201.89%2B-orange.svg)
-![Tests](https://img.shields.io/badge/tests-1488-success.svg)
+![Tests](https://img.shields.io/badge/tests-1497-success.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Dependencies](https://img.shields.io/badge/deps-0%20in%20the%20verifier-success.svg)
 ![Unsafe](https://img.shields.io/badge/unsafe-forbidden-success.svg)
@@ -318,9 +318,9 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-crypto` | SHA-384 and the hash chain | 22 |
 | `trailryx-core` | the simulated store the determinism criterion runs against | 25 |
 | `trailryx-contracts` | eight adapter traits and a conformance suite | 27 |
-| `trailryx-journal` | wire format, append-only write path, recovery | 36 |
+| `trailryx-journal` | wire format, append-only write path, recovery | 38 |
 | `trailryx-index` | Merkle history tree, completeness proofs, segment composition | 58 |
-| `trailryx-store` | sealing, the read surface, causal reconstruction, hot and cold tiering | 91 |
+| `trailryx-store` | sealing, the read surface, causal reconstruction, hot and cold tiering | 94 |
 | `trailryx-json` | a strict bounded RFC 8259 reader and a JSON Lines framer. Depends on nothing | 121 |
 | `trailryx-otlp` | two OTLP transports, one mapper: protobuf and JSON, the GenAI semconv, the file source | 189 |
 | `trailryx-assemble` | what a source handed over, made into records | 29 |
@@ -331,7 +331,7 @@ migration. What stage 13 still wants is measured absence rather than a guess, an
 | `trailryx-http` | the workspace's one HTTP/1.1 client. TLS behind a feature, offering the post-quantum hybrid first; no redirects, no reuse | 14 |
 | `trailryx-s3` | SigV4, S3 and Google Cloud Storage over that client. No cloud SDK | 44 |
 | `trailryx-azure` | Azure Blob Storage: Shared Key signing, and the four operations | 25 |
-| `trailryx-federation` | composing an answer across environments, refusing to call it complete when it is not, and verifying a peer's chain before adopting its records | 18 |
+| `trailryx-federation` | composing an answer across environments, refusing to call it complete when it is not, and verifying a peer's chain before adopting its records | 22 |
 | `trailryx-federation-grpc` | that composition over the wire: gRPC with mutual TLS, and a peer named by its certificate rather than by what it sent | 34 |
 | `trailryx-fuzz` | every hand-written parser, fed bytes it did not expect, from a seed | 6 |
 | `trailryx-publish` | atomic publication of a sealed segment, and the fault model for it | 11 |
@@ -780,7 +780,7 @@ not repeated here: a number written twice is a number that will disagree with it
 ## Try it
 
 ```bash
-cargo test                                    # 1488 tests
+cargo test                                    # 1497 tests
 cargo run --bin trailryx-sim-run -- --help
 ```
 

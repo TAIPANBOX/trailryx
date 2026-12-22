@@ -26,6 +26,7 @@
 //! is the tamper-evidence, and storing it per record is deliberate: it makes
 //! every record verifiable on its own, without replaying the file from the top.
 
+use trailryx_crypto::{chain_step, digests_equal};
 use trailryx_record::{AgentId, ids::IdError};
 use trailryx_record::{
     Algorithms, Basis, DelegationProof, ErrorCode, EventType, HASH_BYTES, Hash, HashAlg, IssuerId,
@@ -404,6 +405,10 @@ disc!(kem_alg, KemAlg, "algorithms.kem", KemAlg::X25519MlKem768 => 1);
 // ---------------------------------------------------------------------------
 
 pub fn encode_record(rec: &Record) -> Vec<u8> {
+    body(rec, FRAME_VERSION)
+}
+
+fn body(rec: &Record, version: u8) -> Vec<u8> {
     let mut w = Writer::new();
 
     w.u128(rec.id.0);
@@ -468,14 +473,41 @@ pub fn encode_record(rec: &Record) -> Vec<u8> {
     // would move every field after it and make a v1 body undecodable by any
     // reader that knew only v1. Appended, a v2 body IS a v1 body with more
     // after it, and the version says whether to read the more.
-    w.opt(rec.basis.delegation_proof.as_ref(), |w, p| {
-        w.str(p.jti.as_str());
-        w.str(p.jkt.as_str());
-        w.str(p.iss.as_str());
-        w.varint(p.exp.as_nanos());
-    });
+    if version >= 2 {
+        w.opt(rec.basis.delegation_proof.as_ref(), |w, p| {
+            w.str(p.jti.as_str());
+            w.str(p.jkt.as_str());
+            w.str(p.iss.as_str());
+            w.varint(p.exp.as_nanos());
+        });
+    }
 
     w.into_bytes()
+}
+
+/// The body `version` writes for this record.
+///
+/// `None` when that version has no way to say what the record holds (version one and a
+/// delegation proof), or is not one this build knows.
+pub fn encode_record_at(rec: &Record, version: u8) -> Option<Vec<u8>> {
+    let known = (OLDEST_FRAME_VERSION..=FRAME_VERSION).contains(&version);
+    let fits = version >= 2 || rec.basis.delegation_proof.is_none();
+    (known && fits).then(|| body(rec, version))
+}
+
+/// The body this record was chained in, found by the link that covers it.
+///
+/// A [`Record`] does not say which version it was read from, and whoever writes it out
+/// again has to write the same bytes: the link is over those, so an older record written
+/// in the current version is an honest history that reads as a broken one. The link
+/// settles it, because at most one version's body produces it.
+///
+/// `None` when no version's does: this is not the record that link was made over.
+pub fn encode_record_under(rec: &Record, prev: Hash, link: Hash) -> Option<Vec<u8>> {
+    (OLDEST_FRAME_VERSION..=FRAME_VERSION)
+        .rev()
+        .filter_map(|version| encode_record_at(rec, version))
+        .find(|body| digests_equal(&chain_step(prev, rec.seq, body), &link))
 }
 
 fn id<T>(field: &'static str, r: Result<T, IdError>) -> WireResult<T> {
