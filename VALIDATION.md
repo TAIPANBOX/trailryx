@@ -26,7 +26,7 @@ figures transcribed from it moved while the date stood still.
 
 `.githooks/pre-push` and `.github/workflows/ci.yml` run the same checks, so a green
 push is a green pull request, and since 6 August 2026 something counts both sides
-rather than trusting a sentence. The number lives in the README. The old wording here, "the same
+rather than trusting a sentence. The number lives in `docs/working.md`. The old wording here, "the same
 fifteen plus `cargo audit`", recorded a real difference: the advisories check was
 CI's alone until 4 August 2026. It is in both now, and the sets are identical. The
 seventeenth arrived on 5 August, for a configuration field that was declared, given a
@@ -52,7 +52,7 @@ violation, the exact opposite of the 0 standing beside it.
 
 | What | Number | Command |
 |---|---|---|
-| Tests | the whole workspace suite, green. The count and the per-crate table are in the README, checked against the suite rather than against a copy of themselves | `cargo test --workspace` |
+| Tests | the whole workspace suite, green. The count is in the README and the per-crate table in `docs/components.md`, both checked against the suite rather than against a copy of themselves | `cargo test --workspace` |
 | Third-party dependencies in the verifier | 0 | `cargo tree -p trailryx-verify` |
 | Third-party dependencies in the core | 0 | `./scripts/declared-deps.sh` |
 | `unsafe` | forbidden at the workspace level, and grepped for | `grep -rn unsafe crates` |
@@ -65,7 +65,7 @@ violation, the exact opposite of the 0 standing beside it.
 | The durability check can fail | a lying `fsync` is caught | `cargo test -p trailryx-core --test determinism` |
 | README numbers | the badge, the quoted total, every crate row, the rows' sum, the dependency count for the host it runs on, the image tag it tells people to pull, the stage badge against the roadmap, and no other tracked file stating a dependency count of its own | `./scripts/readme-numbers.sh` |
 | Configuration fields nothing reads | 0, across every `Config`, `Limits` and `Policy` struct in the workspace. How many fields that is moves on its own, so the check prints it rather than this page quoting it | `./scripts/config-fields.sh` |
-| Checks in the hook against checks in CI | equal, counted on both sides rather than promised by either header, and the README's figure checked against them. No other tracked file may state it | `./scripts/gate-count.sh` |
+| Checks in the hook against checks in CI | equal, counted on both sides rather than promised by either header, and the figure in `docs/working.md` checked against them. No other tracked file may state it | `./scripts/gate-count.sh` |
 | Temp paths two processes would share | 0. Every path built from `temp_dir()` carries `std::process::id()`, so two runs of one test binary cannot take each other's scratch directory. How many such paths exist moves on its own, so the check prints it | `./scripts/temp-paths.sh` |
 
 How long the gate takes is not in this section, and the reason is the rule above: a
@@ -514,12 +514,12 @@ part of any dependency tree is platform-specific. 279 of them ship (`-e normal`)
 rest arrive to build and to test it.
 
 Two of those three sit in the wrong section and are left here for one place to look:
-`scripts/readme-numbers.sh` runs that command on every push and compares the README's
-figure for the host it is running on, so 297 is held by the hook on a Mac and 294 by
+`scripts/readme-numbers.sh` runs that command on every push and compares the figure in `docs/components.md`
+for the host it is running on, so 297 is held by the hook on a Mac and 294 by
 CI on Linux. The 279 is the one nothing measures: it is the 31 July figure, and what
-the gate holds about it is only that no file disagrees with the README about it.
+the gate holds about it is only that no file disagrees with `docs/components.md` about it.
 
-Since 6 August 2026 that last part is the rule for all three. The README is the one
+Since 6 August 2026 that last part is the rule for all three. `docs/components.md` is the one
 place any of them is stated as a measurement, and the gate refuses a push when any
 other tracked file states a count of its own, this file included. Everything outside the facade, the cryptographic
 provider and the demo has none, and the verifier has none by design: an auditor reads
@@ -669,7 +669,7 @@ This line said 15 until today, and it was right when it was written: the nine an
 this paragraph arrived in the same commit on 4 August, and `replication_over_the_wire`
 added three more to the same crate later the same day. Half a day of accuracy, from a
 figure that carried its own date and its own command and still needed somebody to come
-back and run it. The copy with an owner is the crate's row in the README, which the
+back and run it. The copy with an owner is the crate's row in `docs/components.md`, which the
 gate checks against the suite, and it says 18 as well.
 
 **What the run establishes.** Two environments answering completely compose to a
@@ -745,7 +745,7 @@ authenticated client reads every record in every segment that server registered,
 whatever the `tenant` field says. Nothing on the read path takes a principal or a
 tenant. The unit tests showing two gates with different scopes refusing each other's
 principals read as tenant isolation and are really two servers in one test. The
-constraint is now stated in `SECURITY.md`, in the README's SQL section and on
+constraint is now stated in `SECURITY.md`, in `docs/sql.md` (and in the README) and on
 `ReadGate` itself, in the form a deployer needs: **one server per scope**.
 
 **`Action::ReadMetadata` is never requested from an `AuthProvider`.** The module doc
@@ -1436,7 +1436,7 @@ Stated so the absence is visible rather than inferred:
   built**. The SQL surface authorises once, per connection, against a scope fixed when
   the server was built, and does no per-principal or per-tenant row filtering
   afterwards. Neither does it ask for `Action::ReadMetadata`. Both are recorded above,
-  in `SECURITY.md` and in the README, so the deployment model (one server per scope)
+  in `SECURITY.md`, in `docs/sql.md` and in the README, so the deployment model (one server per scope)
   is something a deployer reads rather than infers.
 - **An external audit of the cryptographic layer.** Planned before the first
   compliance contract, and not started.

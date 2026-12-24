@@ -257,7 +257,7 @@ say "the fips build still works" ./scripts/fips-build.sh
 step "parsers survive hostile bytes" \
   cargo test -p trailryx-fuzz --quiet
 
-# Every number the README states about this repository, against the repository.
+# Every number the README and docs/components.md state, against the repository.
 # Added after an audit found six drifted crate counts, a dependency figure no reading
 # of the tree reproduced, and a line off by a factor of two. None of them was a lie
 # when written, which is exactly why a person cannot be the check.
