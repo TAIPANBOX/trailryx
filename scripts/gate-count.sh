@@ -9,8 +9,8 @@
 #      request, and until now nothing counted them. A check added to one and not the
 #      other is a laptop that says yes and a runner that says no, which has happened
 #      here before and cost an afternoon.
-#   2. The README, which is where the checks are listed for a reader, states that
-#      number correctly.
+#   2. docs/working.md, which is where the checks are listed for a reader, states
+#      that number correctly.
 #   3. No other tracked file states a number of its own.
 #
 # The third exists because of what the first run of this script found:
@@ -40,7 +40,8 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
-readme="README.md"
+# The page that lists the checks. It was the README until the README was split.
+readme="docs/working.md"
 hook=".githooks/pre-push"
 ci=".github/workflows/ci.yml"
 problems=0
@@ -102,11 +103,11 @@ ci_count=$(awk '
   note "counted no checks in $hook at all, which means this check measured nothing"
 
 # The comparison subtracts the one CI-only check rather than inflating the hook,
-# so the README stays true about what the hook actually runs.
+# so docs/working.md stays true about what the hook actually runs.
 [ "$hook_count" = "$((ci_count - ci_only))" ] ||
   note "$hook runs $hook_count checks and $ci runs $ci_count with $ci_only of them CI-only, so a green push is not a green pull request"
 
-# The README's figure, written the way this repository writes numbers in prose.
+# The page's figure, written the way this repository writes numbers in prose.
 words="zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight"
 word_for() {
   local n=$1 i=0
@@ -152,7 +153,7 @@ while IFS= read -r f; do
   [ -n "$hits" ] || continue
   while IFS= read -r hit; do
     [ -n "$hit" ] || continue
-    note "$f:${hit%%:*} states how many checks the gate runs, and the README is the one place that may"
+    note "$f:${hit%%:*} states how many checks the gate runs, and $readme is the one place that may"
   done <<EOF
 $hits
 EOF
@@ -162,5 +163,5 @@ if [ "$problems" -gt 0 ]; then
   printf 'the count belongs in one file, and the others say "the same checks"\n'
   exit 1
 fi
-printf '%d checks in the hook, %d in CI (%d CI-only), README says %s\n' "$hook_count" "$ci_count" "$ci_only" "$stated"
+printf '%d checks in the hook, %d in CI (%d CI-only), docs/working.md says %s\n' "$hook_count" "$ci_count" "$ci_only" "$stated"
 exit 0

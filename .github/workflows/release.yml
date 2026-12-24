@@ -9,7 +9,7 @@ name: release
 # It is NOT because building is slow. Measured 2026-08-04: a cold release build
 # of both shipped binaries, from an empty target directory, takes 2.3 seconds.
 # Every crate that ends up in a binary here has zero third-party dependencies,
-# and `trailryx-sql`, the SQL facade whose dependency count the README states
+# and `trailryx-sql`, the SQL facade whose dependency count docs/components.md states
 # once and measures where it states it, is in no binary at all. The long build
 # everybody had noticed was `cargo test --workspace` in CI, which is our own
 # test of the facade and reaches no user.

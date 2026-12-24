@@ -234,6 +234,17 @@ run_case "gate-count: CI loses a check the hook still runs" fail \
 	"$(py 'edit(".github/workflows/ci.yml", "      - name: no unsafe\n        run: ./scripts/no-unsafe.sh\n", "")')" \
 	"a green push is not a green pull request"
 
+# And the figure the page states, edited where it is stated.
+run_case "gate-count: docs/working.md states another number of checks" fail \
+	'./scripts/gate-count.sh' \
+	"$(py 'import re
+p = "docs/working.md"
+s = open(p).read()
+out = re.sub(r"(`\.githooks/pre-push` runs )[a-z-]+( checks)", r"\1three\2", s)
+assert out != s
+open(p, "w").write(out)')" \
+	"docs/working.md says the gate runs"
+
 # A temp path two processes share is a file one of them watches go missing.
 #
 # The planted statement carries a semicolon on purpose: this gate accumulates a
@@ -600,8 +611,8 @@ run_case "feature-bindings: the committed tree passes" pass \
 # suite.sh counts, and readme-numbers.sh reading a recorded run instead of running
 # the suite again. CI takes this path, so it is the one that has to bite.
 #
-# The recorded run is built from the README's own table, so it agrees with the
-# README on the committed tree by construction, and every fault below is a change to
+# The recorded run is built from the crate table in docs/components.md, so it agrees
+# with that table on the committed tree by construction, and every fault below is a change to
 # the record alone. It lives outside the tree, which is why `restore` does not reach
 # it and why it is rebuilt before each case.
 # ---------------------------------------------------------------------------
@@ -616,7 +627,7 @@ import os, re, subprocess, sys
 out = sys.argv[1]
 head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 rows = []
-for line in open("README.md"):
+for line in open("docs/components.md"):
     if not line.startswith("| `trailryx-"):
         continue
     fields = line.split("|")
@@ -624,7 +635,7 @@ for line in open("README.md"):
     count = fields[-2].strip()
     if count != "-":
         rows.append((crate, int(count)))
-assert rows, "no crate rows in the README"
+assert rows, "no crate rows in docs/components.md"
 
 lines = ["suite-head: " + head]
 exes = {}
@@ -736,12 +747,43 @@ new = "running %d tests\n%s\ntest result: ok. %d passed" % (n, "." * n, n)
 open(p, "w").write(s.replace(m.group(0), new, 1))')" \
 	"the table says"
 
-# The same record, a README that still agrees with it, and a gate that must not object.
+# The same record, a table that still agrees with it, and a gate that must not object.
 # Without this the case above would be satisfied by a gate that fails everything.
 fresh_record
 run_case "readme-numbers: a recorded run that agrees passes" pass \
 	'TRAILRYX_SUITE_RECORD="$TEETH_REC" ./scripts/readme-numbers.sh' \
 	"$noop_on_record"
+
+# The figures moved out of the README with the split, so the faults are planted where
+# they now live: a row, the badge left behind in the README, and the table gone.
+fresh_record
+run_case "readme-numbers: a crate row edited in docs/components.md" fail \
+	'TRAILRYX_SUITE_RECORD="$TEETH_REC" ./scripts/readme-numbers.sh' \
+	"$(py 'import re
+p = "docs/components.md"
+s = open(p).read()
+m = re.search(r"(?m)^(\| `trailryx-sim` .*\| )(\d+)( \|)$", s)
+assert m
+open(p, "w").write(s.replace(m.group(0), m.group(1) + str(int(m.group(2)) + 1) + m.group(3), 1))')" \
+	"the table says"
+
+fresh_record
+run_case "readme-numbers: the crate table gone from docs/components.md" fail \
+	'TRAILRYX_SUITE_RECORD="$TEETH_REC" ./scripts/readme-numbers.sh' \
+	"$(py 'import re
+p = "docs/components.md"
+s = open(p).read()
+out = re.sub(r"(?m)^\| `trailryx-.*\n", "", s)
+assert out != s
+open(p, "w").write(out)')" \
+	"rows sum to 0"
+
+# The size is stated on two pages now, and one of them drifting alone must be refused.
+fresh_record
+run_case "readme-numbers: docs/audit.md states another verifier size" fail \
+	'TRAILRYX_SUITE_RECORD="$TEETH_REC" ./scripts/readme-numbers.sh' \
+	"$(py 'edit("docs/audit.md", "about 6,500 " + "lines including", "about 1,500 " + "lines including")')" \
+	"different sizes for the verifier"
 
 # A record the gate cannot read must stop it, not send it to run the suite instead:
 # a silent fallback would turn a broken record into a slow pass.

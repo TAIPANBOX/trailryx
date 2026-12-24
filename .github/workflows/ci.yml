@@ -2,7 +2,7 @@ name: ci
 
 # The same checks `.githooks/pre-push` runs, so a green push is a green pull request
 # and neither can drift from the other. How many that is, `scripts/gate-count.sh`
-# counts on both sides and refuses a push when the two disagree; the README is where
+# counts on both sides and refuses a push when the two disagree; docs/working.md is where
 # the number is written for a reader.
 #
 # THE GUARD ON `if:` STAYS, and it is not decoration. Actions minutes are metered on
@@ -30,7 +30,7 @@ name: ci
 # the debug job was still on clippy, and it was never expensive: the three
 # crates it touches (`trailryx-sim`, `trailryx-verify`, `trailryx-fuzz`) have
 # ZERO third-party dependencies between them, while `trailryx-sql` carries the
-# tree the README counts, with the command that counts it beside the figure.
+# tree docs/components.md counts, with the command that counts it beside the figure.
 # This line carried a count of its own until 6 August 2026 and that count was
 # reproducible by no reading of the tree, so it was replaced by the pointer
 # rather than by a guess at which reading it had meant. The
@@ -247,7 +247,7 @@ jobs:
       - name: the fips build still works
         run: TRAILRYX_FIPS_REQUIRED=1 ./scripts/fips-build.sh
 
-      # Every number the README states about this repository, against the repository.
+      # Every number the README and docs/components.md state, against the repository.
       # A README number is a claim with no owner, and an audit on 30 July 2026 found
       # six crate counts drifted, a dependency figure no reading of the tree
       # reproduced, and a line off by a factor of two. None was a lie when written.

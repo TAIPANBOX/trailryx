@@ -54,8 +54,8 @@ against.
 `.githooks/pre-push` refuses the push if any check fails, and
 `.github/workflows/ci.yml` runs the same set, so a green push is a green pull request.
 
-What those checks are, and how many, is listed in the README's *Working on it*
-section. This paragraph used to keep its own copy of both. It said twelve, the gate
+What those checks are, and how many, is listed in `docs/working.md`,
+under *Working on it*. This paragraph used to keep its own copy of both. It said twelve, the gate
 ran eighteen, and the list left out six of them, which is what a second copy is for.
 
 If a change moves a digest in `sim/corpus.tsv`, that is either a defect or a
@@ -85,8 +85,8 @@ rather than committed.
 - One defect or one capability. The commit message says what was measured, what was
   wrong, and what the fix does, in that order.
 - If it changes a stated guarantee, it changes the document that states it:
-  `docs/durability.md`, `docs/identifiers.md`, or the README section that claims it.
-- If it changes a number the README prints, it changes the number. Stale status
+  `docs/durability.md`, `docs/identifiers.md`, or the README or `docs/` section that claims it.
+- If it changes a number the README or `docs/` prints, it changes the number. Stale status
   sentences outlive the work they described, and this repository has already shipped
   two of them.
 - If it touches the record format, it does not. The canonical record is frozen: every

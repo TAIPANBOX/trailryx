@@ -164,7 +164,7 @@ Stated here so nobody spends their time on it:
   can be presented once more at another inside its sixty seconds. Both are stated
   limits, not reports; a proof accepted twice by one process is a report.
 - **No gRPC.** OTLP over HTTP is the specification's default protocol. That is written
-  in the README's own list of what is unfinished.
+  in the list of what is unfinished in `docs/design.md`.
 - **An RFC 3161 anchor is trusted by a pinned key, not by a certificate chain.** No
   path building, no revocation, no extended key usage, no validity windows. A way to
   make a token verify under a key that did not sign it is a report; the absence of

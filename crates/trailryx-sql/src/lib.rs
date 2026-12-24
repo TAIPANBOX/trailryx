@@ -3,11 +3,11 @@
 //! # The only crate here with third-party dependencies
 //!
 //! A whole tree of them, transitively, against zero in every other crate in this
-//! workspace. **The count is in the README**, with the command that produces it and
+//! workspace. **The count is in `docs/components.md`**, with the command that produces it and
 //! the platform it was measured on, and it is deliberately not repeated here: one
 //! value, one owner (`CLAUDE.md` invariant 16). The owner is
 //! `scripts/readme-numbers.sh`, which runs that command on every push and refuses
-//! the push when the README and the tree disagree. It has nothing to say about a
+//! the push when that page and the tree disagree. It has nothing to say about a
 //! sentence in a doc comment.
 //!
 //! The paragraph above is the demonstration. It opened with "two hundred and

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Every number the README states about this repository, checked against the
-# repository.
+# Every number the README and docs/components.md state about this repository,
+# checked against the repository.
 #
 # This exists because of what an audit of the page on 30 July 2026 found: six crate
 # test counts in the table had drifted as tests were added, the dependency count
@@ -25,7 +25,8 @@
 # day the dependencies landed, while the README, corrected within hours of the same
 # mistake by the commit that added this script, said 294 and 297. One of the two had
 # a gate. That is the whole difference, and it is invariant 16 exactly: if two places
-# need one value, it is exported from one of them, and here the README is the one.
+# need one value, it is exported from one of them, and here that one is
+# docs/components.md (the README until the page was split).
 #
 # It does not check prose. Prose needs a reader; numbers need a script.
 
@@ -33,6 +34,13 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 readme="README.md"
+# The crate table, the dependency figures and the verifier's size moved out of the
+# README into this page. The badge, the quoted total, the image tag and the stage
+# badge stay in the README, and both files are held by this one script.
+components="docs/components.md"
+# The verifier's size was written twice in the README and both sentences moved, one to
+# each of these pages. They are read together, so the two must still agree.
+audit="docs/audit.md"
 problems=0
 unmeasured=0
 
@@ -121,7 +129,7 @@ while IFS= read -r line; do
   sum=$((sum + actual))
   [ "$stated" = "$actual" ] ||
     note "$crate: the table says $stated tests and the crate runs $actual"
-done < <(grep '^| `trailryx-' "$readme")
+done < <(grep '^| `trailryx-' "$components")
 
 # Only meaningful when every row was actually measured: a crate whose run never
 # finished contributes nothing to the sum, and a sum short by that crate would read
@@ -145,11 +153,11 @@ if deps=$(cargo tree --offline -p trailryx-sql --prefix none 2>/dev/null |
   # for all targets would be portable and needs to download crates the build never
   # uses, which is worse in a gate.
   case "$(uname -s)" in
-    Darwin) stated=$(grep -o 'and \*\*[0-9]*\*\* on macOS' "$readme" | grep -o '[0-9]*') ;;
-    *) stated=$(grep -o '\*\*[0-9]* third-party crates\*\*' "$readme" | grep -o '[0-9]*') ;;
+    Darwin) stated=$(grep -o 'and \*\*[0-9]*\*\* on macOS' "$components" | grep -o '[0-9]*') ;;
+    *) stated=$(grep -o '\*\*[0-9]* third-party crates\*\*' "$components" | grep -o '[0-9]*') ;;
   esac
   [ "$stated" = "$deps" ] ||
-    note "the README says $stated crates behind the facade on $(uname -s) and \`cargo tree\` counts $deps"
+    note "$components says $stated crates behind the facade on $(uname -s) and \`cargo tree\` counts $deps"
 else
   # Said out loud rather than passed silently: a check that cannot run is not a
   # check that passed.
@@ -182,15 +190,15 @@ fi
 # this necessary) is a word, and a figure written with a thousands separator is one
 # number rather than two, the second of which is three digits long and looks briefly
 # like a count of crates.
-readme_mac=$(grep -o 'and \*\*[0-9]*\*\* on macOS' "$readme" | grep -o '[0-9]*')
-readme_lin=$(grep -o '\*\*[0-9]* third-party crates\*\*' "$readme" | grep -o '[0-9]*')
-readme_ships=$(grep -oE '[0-9]+ of the [0-9]+ are what actually ships' "$readme" |
+readme_mac=$(grep -o 'and \*\*[0-9]*\*\* on macOS' "$components" | grep -o '[0-9]*')
+readme_lin=$(grep -o '\*\*[0-9]* third-party crates\*\*' "$components" | grep -o '[0-9]*')
+readme_ships=$(grep -oE '[0-9]+ of the [0-9]+ are what actually ships' "$components" |
   grep -oE '^[0-9]+')
 
 if [ -z "$readme_mac" ] || [ -z "$readme_lin" ] || [ -z "$readme_ships" ]; then
   # The allowed set is read out of the README, so an unreadable README would make
   # every copy look wrong. Refuse rather than report a hundred false failures.
-  note "could not read the dependency figures out of $readme, so the copies were not checked"
+  note "could not read the dependency figures out of $components, so the copies were not checked"
 else
   # A figure that is NOT the current count, and may appear anyway. Each entry is a
   # file, a number and a reason, and the reason is re-derived below rather than
@@ -202,7 +210,7 @@ else
 docs/planning/trailryx-roadmap.md 243 history"
 
   while IFS= read -r f; do
-    [ "$f" = "$readme" ] && continue
+    [ "$f" = "$components" ] && continue
     [ -f "$f" ] || continue
     grep -q text <<<"$(file "$f")" || continue
 
@@ -237,7 +245,7 @@ docs/planning/trailryx-roadmap.md 243 history"
             note "$f: $number is allowed as history and the paragraph holding it no longer says when, so the reason cannot be re-derived"
           ;;
         "")
-          note "$f: $number is a dependency count the README does not state (it states $readme_mac on macOS, $readme_lin on Linux, $readme_ships shipping)"
+          note "$f: $number is a dependency count $components does not state (it states $readme_mac on macOS, $readme_lin on Linux, $readme_ships shipping)"
           ;;
         *)
           note "$f: $number is exempted for the reason \"$reason\", which this check does not know how to re-derive"
@@ -276,18 +284,18 @@ if [ "$verify_lines" -eq 0 ]; then
   # make this print a clean pass having measured nothing at all.
   note "trailryx-verify has no tracked Rust files, so its size was not measured"
 else
-  stated_lines=$(grep -oE 'about [0-9,]+ lines including' "$readme" |
+  stated_lines=$(grep -ohE 'about [0-9,]+ lines including' "$components" "$audit" |
     grep -oE '[0-9,]+' | tr -d ',' | sort -u)
   stated_count=$(printf '%s\n' "$stated_lines" | grep -c '[0-9]')
   if [ -z "$stated_lines" ]; then
-    note "the README no longer states the verifier's size, and this check exists because that figure spent twelve days with no owner"
+    note "$components and $audit no longer state the verifier's size, and this check exists because that figure spent twelve days with no owner"
   elif [ "$stated_count" -ne 1 ]; then
-    note "the README states $stated_count different sizes for the verifier ($(printf '%s' "$stated_lines" | tr '\n' ' ')), and invariant 16 allows one"
+    note "$components and $audit state $stated_count different sizes for the verifier ($(printf '%s' "$stated_lines" | tr '\n' ' ')), and invariant 16 allows one"
   else
     drift=$(awk -v a="$stated_lines" -v b="$verify_lines" \
       'BEGIN { d = a - b; if (d < 0) d = -d; printf "%d", (d * 100) / b }')
     [ "$drift" -le 5 ] ||
-      note "the README says the verifier is about $stated_lines lines and it is $verify_lines, which is $drift% out"
+      note "$components says the verifier is about $stated_lines lines and it is $verify_lines, which is $drift% out"
   fi
 
   # The same figure, anywhere else this repository writes it down. Invariant 16 gives
@@ -306,10 +314,11 @@ else
   # until something does. Adding it means copying the exceptions block above,
   # re-derived reason and all, rather than inventing a second convention.
   while IFS= read -r f; do
-    [ "$f" = "$readme" ] && continue
+    [ "$f" = "$components" ] && continue
+    [ "$f" = "$audit" ] && continue
     [ -f "$f" ] || continue
     grep -qE '[0-9] lines including' "$f" 2>/dev/null &&
-      note "$f states a size for the verifier, and invariant 16 gives that figure one owner, which is $readme"
+      note "$f states a size for the verifier, and invariant 16 gives that figure to $components and $audit"
   done < <(git ls-files)
 fi
 
@@ -342,8 +351,8 @@ if [ -n "$closed" ] && [ "$stage" -lt "$closed" ]; then
 fi
 
 if [ "$problems" -gt 0 ]; then
-  printf 'the README states %d number(s) the repository does not support\n' "$problems"
+  printf 'the README and docs state %d number(s) the repository does not support\n' "$problems"
   exit 1
 fi
 printf '%d tests across %d crate rows, badge and table agree\n' \
-  "$total" "$(grep -c '^| `trailryx-' "$readme")"
+  "$total" "$(grep -c '^| `trailryx-' "$components")"
