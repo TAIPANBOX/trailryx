@@ -318,7 +318,7 @@ else
     [ "$f" = "$audit" ] && continue
     [ -f "$f" ] || continue
     grep -qE '[0-9] lines including' "$f" 2>/dev/null &&
-      note "$f states a size for the verifier, and invariant 16 gives that figure one owners, which are $components and $audit"
+      note "$f states a size for the verifier, and invariant 16 gives that figure to $components and $audit"
   done < <(git ls-files)
 fi
 

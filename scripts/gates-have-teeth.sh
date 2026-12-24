@@ -782,7 +782,7 @@ open(p, "w").write(out)')" \
 fresh_record
 run_case "readme-numbers: docs/audit.md states another verifier size" fail \
 	'TRAILRYX_SUITE_RECORD="$TEETH_REC" ./scripts/readme-numbers.sh' \
-	"$(py 'edit("docs/audit.md", "about 6,500 lines including", "about 1,500 lines including")')" \
+	"$(py 'edit("docs/audit.md", "about 6,500 " + "lines including", "about 1,500 " + "lines including")')" \
 	"different sizes for the verifier"
 
 # A record the gate cannot read must stop it, not send it to run the suite instead:
