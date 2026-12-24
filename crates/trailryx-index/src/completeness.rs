@@ -194,89 +194,6 @@ fn event_code(e: EventType) -> u8 {
     }
 }
 
-#[cfg(test)]
-mod key_from_literal_tests {
-    use super::*;
-    use trailryx_record::{RecordId, Timestamp};
-
-    /// The property the function exists for: a key built from a reader's literal
-    /// must be byte-identical to the key built from the record. Anything else and a
-    /// range misses records the index holds while the proof says it was complete.
-    #[test]
-    fn a_key_from_text_equals_the_key_from_the_record() {
-        let id = RecordId(0x0123_4567_89ab_cdef_0011_2233_4455_6677);
-        assert_eq!(
-            Dimension::RecordId.key_from_text("0123456789abcdef0011223344556677"),
-            Some(Dimension::id_key(id))
-        );
-        assert_eq!(
-            Dimension::RecordedAt.key_from_text("1700000000000000000"),
-            Some(Dimension::time_key(
-                Timestamp(1_700_000_000_000_000_000).as_nanos()
-            ))
-        );
-        assert_eq!(
-            Dimension::EventType.key_from_text("model_call"),
-            Some(vec![event_code(EventType::ModelCall)])
-        );
-        assert_eq!(
-            Dimension::RunId.key_from_text("run-a"),
-            Some(b"run-a".to_vec())
-        );
-    }
-
-    /// A literal that does not name a value must be `None`, never a padded or
-    /// truncated key. A key built around a value nobody meant is a range whose
-    /// completeness proof is about the wrong question.
-    #[test]
-    fn a_literal_that_names_nothing_is_refused_rather_than_coerced() {
-        for text in [
-            "",
-            "0123",
-            "zzzz456789abcdef0011223344556677",
-            "0123456789abcdef00112233445566778899",
-        ] {
-            assert_eq!(
-                Dimension::RecordId.key_from_text(text),
-                None,
-                "{text:?} is not a record id"
-            );
-        }
-        assert_eq!(Dimension::RecordedAt.key_from_text("-1"), None);
-        assert_eq!(Dimension::RecordedAt.key_from_text("not a number"), None);
-        assert_eq!(Dimension::EventType.key_from_text("no_such_event"), None);
-    }
-
-    #[test]
-    fn an_integer_literal_resolves_only_where_the_dimension_is_numeric() {
-        assert_eq!(
-            Dimension::RecordedAt.key_from_i64(1_700_000_000_000_000_000),
-            Some(1_700_000_000_000_000_000u64.to_be_bytes().to_vec())
-        );
-        assert_eq!(Dimension::RecordedAt.key_from_i64(-1), None);
-        // An event code nobody defined is not a filter, it is a range over nothing.
-        assert_eq!(Dimension::EventType.key_from_i64(2), Some(vec![2]));
-        assert_eq!(Dimension::EventType.key_from_i64(200), None);
-        assert_eq!(Dimension::RunId.key_from_i64(5), None);
-        assert_eq!(Dimension::AgentId.key_from_i64(5), None);
-        assert_eq!(Dimension::RecordId.key_from_i64(5), None);
-    }
-
-    /// Every event type must be reachable by name, or a query on one of them would
-    /// silently be unprovable.
-    #[test]
-    fn every_event_type_resolves_by_its_own_name() {
-        for event in EventType::ALL {
-            assert_eq!(
-                Dimension::EventType.key_from_text(event.as_str()),
-                Some(vec![event_code(*event)]),
-                "{} did not resolve",
-                event.as_str()
-            );
-        }
-    }
-}
-
 /// One position in a sorted index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -621,5 +538,88 @@ impl CompletenessProof {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod key_from_literal_tests {
+    use super::*;
+    use trailryx_record::{RecordId, Timestamp};
+
+    /// The property the function exists for: a key built from a reader's literal
+    /// must be byte-identical to the key built from the record. Anything else and a
+    /// range misses records the index holds while the proof says it was complete.
+    #[test]
+    fn a_key_from_text_equals_the_key_from_the_record() {
+        let id = RecordId(0x0123_4567_89ab_cdef_0011_2233_4455_6677);
+        assert_eq!(
+            Dimension::RecordId.key_from_text("0123456789abcdef0011223344556677"),
+            Some(Dimension::id_key(id))
+        );
+        assert_eq!(
+            Dimension::RecordedAt.key_from_text("1700000000000000000"),
+            Some(Dimension::time_key(
+                Timestamp(1_700_000_000_000_000_000).as_nanos()
+            ))
+        );
+        assert_eq!(
+            Dimension::EventType.key_from_text("model_call"),
+            Some(vec![event_code(EventType::ModelCall)])
+        );
+        assert_eq!(
+            Dimension::RunId.key_from_text("run-a"),
+            Some(b"run-a".to_vec())
+        );
+    }
+
+    /// A literal that does not name a value must be `None`, never a padded or
+    /// truncated key. A key built around a value nobody meant is a range whose
+    /// completeness proof is about the wrong question.
+    #[test]
+    fn a_literal_that_names_nothing_is_refused_rather_than_coerced() {
+        for text in [
+            "",
+            "0123",
+            "zzzz456789abcdef0011223344556677",
+            "0123456789abcdef00112233445566778899",
+        ] {
+            assert_eq!(
+                Dimension::RecordId.key_from_text(text),
+                None,
+                "{text:?} is not a record id"
+            );
+        }
+        assert_eq!(Dimension::RecordedAt.key_from_text("-1"), None);
+        assert_eq!(Dimension::RecordedAt.key_from_text("not a number"), None);
+        assert_eq!(Dimension::EventType.key_from_text("no_such_event"), None);
+    }
+
+    #[test]
+    fn an_integer_literal_resolves_only_where_the_dimension_is_numeric() {
+        assert_eq!(
+            Dimension::RecordedAt.key_from_i64(1_700_000_000_000_000_000),
+            Some(1_700_000_000_000_000_000u64.to_be_bytes().to_vec())
+        );
+        assert_eq!(Dimension::RecordedAt.key_from_i64(-1), None);
+        // An event code nobody defined is not a filter, it is a range over nothing.
+        assert_eq!(Dimension::EventType.key_from_i64(2), Some(vec![2]));
+        assert_eq!(Dimension::EventType.key_from_i64(200), None);
+        assert_eq!(Dimension::RunId.key_from_i64(5), None);
+        assert_eq!(Dimension::AgentId.key_from_i64(5), None);
+        assert_eq!(Dimension::RecordId.key_from_i64(5), None);
+    }
+
+    /// Every event type must be reachable by name, or a query on one of them would
+    /// silently be unprovable.
+    #[test]
+    fn every_event_type_resolves_by_its_own_name() {
+        for event in EventType::ALL {
+            assert_eq!(
+                Dimension::EventType.key_from_text(event.as_str()),
+                Some(vec![event_code(*event)]),
+                "{} did not resolve",
+                event.as_str()
+            );
+        }
     }
 }

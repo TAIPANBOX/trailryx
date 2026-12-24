@@ -274,73 +274,6 @@ impl TableFunctionImpl for ProofOfLastAnswer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_instant_is_accepted_in_the_two_forms_that_cannot_be_misread() {
-        assert_eq!(parse_instant("0").unwrap(), 0);
-        assert_eq!(
-            parse_instant("1700000000000000000").unwrap(),
-            1_700_000_000_000_000_000
-        );
-        assert_eq!(
-            parse_instant("1970-01-01T00:00:00Z").unwrap(),
-            0,
-            "the epoch, spelled out"
-        );
-        assert_eq!(
-            parse_instant("2026-03-01T00:00:00Z").unwrap(),
-            1_772_323_200_000_000_000
-        );
-    }
-
-    /// A local time with no zone is a time nobody can place. Refused rather than
-    /// assumed to be UTC, for the same reason the timestamp reader in the verifier
-    /// refuses it: a store whose value is unambiguous timestamps must not guess.
-    #[test]
-    fn anything_ambiguous_is_refused_rather_than_guessed() {
-        for text in [
-            "2026-03-01",
-            "2026-03-01T00:00:00",
-            "2026-03-01T00:00:00+02:00",
-            "2026-13-01T00:00:00Z",
-            "2026-03-32T00:00:00Z",
-            "2026-03-01T25:00:00Z",
-            "yesterday",
-            "",
-            "-1",
-        ] {
-            assert!(
-                parse_instant(text).is_err(),
-                "{text:?} should not have parsed"
-            );
-        }
-    }
-
-    /// The two accepted forms must agree with each other, or the same moment would
-    /// mean two things depending on how it was written.
-    #[test]
-    fn the_two_forms_agree_about_the_same_moment() {
-        let spelled = parse_instant("2026-03-01T00:00:00Z").unwrap();
-        assert_eq!(parse_instant(&spelled.to_string()).unwrap(), spelled);
-    }
-
-    #[test]
-    fn a_table_function_wants_one_string_literal_and_says_so() {
-        let error = one_string(&[], "records_as_of").unwrap_err().to_string();
-        assert!(error.contains("exactly one string literal"), "{error}");
-        let error = one_string(
-            &[Expr::Literal(ScalarValue::Int64(Some(1)), None)],
-            "causal_closure",
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("exactly one string literal"), "{error}");
-    }
-}
-
 /// `journal(<from seq>, <to seq>)`
 ///
 /// The records as the journal holds them, in journal order, past the projections and
@@ -489,5 +422,72 @@ fn two_numbers(args: &[Expr]) -> DfResult<(u64, u64)> {
         _ => Err(DataFusionError::Plan(
             "journal takes exactly two arguments: journal(from_seq, to_seq)".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_instant_is_accepted_in_the_two_forms_that_cannot_be_misread() {
+        assert_eq!(parse_instant("0").unwrap(), 0);
+        assert_eq!(
+            parse_instant("1700000000000000000").unwrap(),
+            1_700_000_000_000_000_000
+        );
+        assert_eq!(
+            parse_instant("1970-01-01T00:00:00Z").unwrap(),
+            0,
+            "the epoch, spelled out"
+        );
+        assert_eq!(
+            parse_instant("2026-03-01T00:00:00Z").unwrap(),
+            1_772_323_200_000_000_000
+        );
+    }
+
+    /// A local time with no zone is a time nobody can place. Refused rather than
+    /// assumed to be UTC, for the same reason the timestamp reader in the verifier
+    /// refuses it: a store whose value is unambiguous timestamps must not guess.
+    #[test]
+    fn anything_ambiguous_is_refused_rather_than_guessed() {
+        for text in [
+            "2026-03-01",
+            "2026-03-01T00:00:00",
+            "2026-03-01T00:00:00+02:00",
+            "2026-13-01T00:00:00Z",
+            "2026-03-32T00:00:00Z",
+            "2026-03-01T25:00:00Z",
+            "yesterday",
+            "",
+            "-1",
+        ] {
+            assert!(
+                parse_instant(text).is_err(),
+                "{text:?} should not have parsed"
+            );
+        }
+    }
+
+    /// The two accepted forms must agree with each other, or the same moment would
+    /// mean two things depending on how it was written.
+    #[test]
+    fn the_two_forms_agree_about_the_same_moment() {
+        let spelled = parse_instant("2026-03-01T00:00:00Z").unwrap();
+        assert_eq!(parse_instant(&spelled.to_string()).unwrap(), spelled);
+    }
+
+    #[test]
+    fn a_table_function_wants_one_string_literal_and_says_so() {
+        let error = one_string(&[], "records_as_of").unwrap_err().to_string();
+        assert!(error.contains("exactly one string literal"), "{error}");
+        let error = one_string(
+            &[Expr::Literal(ScalarValue::Int64(Some(1)), None)],
+            "causal_closure",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("exactly one string literal"), "{error}");
     }
 }
