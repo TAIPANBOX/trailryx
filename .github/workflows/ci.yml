@@ -15,7 +15,7 @@ name: ci
 # private again, CI stops billing on its own rather than on somebody noticing.
 # Deleting the line is a billing decision, not a tidy-up.
 #
-# WHY TWO JOBS AND NOT ONE, measured 2026-08-04.
+# WHY MORE THAN ONE JOB, measured 2026-08-04.
 #
 # One job ran them all serially and reached 33 minutes without finishing
 # `cargo test`. Nothing was cached, so every run compiled DataFusion and pgwire
@@ -85,8 +85,128 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  gate:
-    name: gate (debug profile)
+  # THE DEBUG GATE IS SEVERAL JOBS AND A VERDICT. `trailryx-sql` is the only crate
+  # that builds DataFusion, and that build is most of a cold run, so the suite runs
+  # as the parts `scripts/suite-parts.sh` names, side by side; clippy with the
+  # script checks and the advisories have a job each. `gate (debug profile)` is
+  # the job branch protection requires: it keeps that name, waits for all of them,
+  # fails unless every one succeeded, and reads the README numbers from the parts'
+  # records together. `scripts/suite-parts-cover-every-test.sh` holds the shape.
+  debug-tests:
+    name: gate tests (${{ matrix.part }})
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sql, rest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version && cargo --version
+
+      # Measured 2026-08-04: without this, a run took 33 minutes and had not
+      # finished `cargo test`. The workspace pulls DataFusion and pgwire behind
+      # the SQL facade, and every run compiled the whole tree from nothing.
+      #
+      # This is not a Rust problem and it is worth writing down as such, because
+      # the obvious wrong conclusion is that the language is the cost: tokenfuse
+      # is the same language with this same action, and its build-and-test job
+      # takes three minutes.
+      #
+      # Free here. Actions cache is 10 GB per repository on a public one, and
+      # GitHub evicts the oldest entries itself, so nothing starts metering.
+      - name: cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          # One cache per part: the two compile different trees.
+          key: ${{ matrix.part }}
+
+      # `trailryx-federation-grpc` generates its wire types at build time, on
+      # purpose: a checked-in copy is a second source of truth for the wire, and
+      # the first edit of the `.proto` without a regeneration makes the two
+      # disagree in silence. The price of that decision is that `protoc` is a
+      # build prerequisite, and it is not on the runner.
+      #
+      # This is the one step the pre-push hook cannot stand in for. Every other
+      # check here is the same script the hook calls, so the two cannot drift;
+      # this one is about the MACHINE, and a developer whose laptop has protoc
+      # gets every check green locally while the runner fails on the first
+      # cargo invocation that touches the crate. That is exactly what happened.
+      #
+      # The version is printed rather than pinned. protoc is a compiler and its
+      # output can move between releases, so a build somebody reports has to be
+      # traceable to the one that produced it.
+      - name: protoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          protoc --version
+
+      # `scripts/suite.sh` runs one part of the suite and, because the README step
+      # in the verdict job asks for it, keeps a record of the run for that check to
+      # count from instead of running the suite again.
+      - name: cargo test
+        run: ./scripts/suite.sh
+        env:
+          TRAILRYX_SUITE_PART: ${{ matrix.part }}
+          TRAILRYX_SUITE_RECORD: ${{ runner.temp }}/trailryx-suite-record-${{ matrix.part }}.txt
+
+      - name: keep this part's record for the count
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suite-record-${{ matrix.part }}
+          path: ${{ runner.temp }}/trailryx-suite-record-${{ matrix.part }}.txt
+          if-no-files-found: error
+          retention-days: 1
+
+      # The substrate must stand on its own. Trivially true today, and the day it
+      # would stop being true, it breaks here.
+      - name: sim crate builds standalone
+        if: matrix.part == 'rest'
+        run: cargo test -p trailryx-sim --quiet
+
+      # The core has to stand up with every adapter absent, which §3.2a requires by
+      # name for the facade and §2a extends to the rest. The exclusions come from the
+      # same file as the check above, because these two held their own copies of the
+      # list once and drifted the first time it changed.
+      - name: core builds without adapters
+        if: matrix.part == 'rest'
+        run: cargo test --workspace $(./scripts/declared-deps.sh list) --quiet
+
+      # Two verifiers, one pack: the Rust one and `verifier-py/trailryx_verify.py`.
+      # Two implementations that agree prove the format rather than the author.
+      - name: two verifiers agree
+        if: matrix.part == 'rest'
+        # A block scalar because the filter ends in `::` and `:: ` on a plain line is
+        # read as a YAML mapping. Not quoted: gate-count.sh counts unquoted commands.
+        run: |
+          cargo test -p trailryx-store --test it two_verifiers:: --quiet
+
+      # A feature nobody builds is a feature that rots, and this one only shows up
+      # in a deployment when it breaks.
+      - name: the TLS builds still work
+        if: matrix.part == 'rest'
+        run: ./scripts/tls-builds.sh
+
+      # The FIPS 140-3 build, which is the only configuration `Vault::new` accepts and
+      # which nothing here compiled until 7 August 2026. `aws-lc-fips-sys` builds
+      # AWS-LC from source and needs CMake, Go and a C compiler, all of which are on
+      # the ubuntu image; TRAILRYX_FIPS_REQUIRED=1 makes the script refuse rather than
+      # skip if any of them is ever absent, because a skip here would be a check
+      # passing by not looking. Minutes on a cold cache, seconds on the warm one the
+      # step above it already populated. Free: this repository is public.
+      - name: the fips build still works
+        if: matrix.part == 'rest'
+        run: TRAILRYX_FIPS_REQUIRED=1 ./scripts/fips-build.sh
+
+  debug-checks:
+    name: gate checks
     if: github.event.repository.private == false
     runs-on: ubuntu-latest
     steps:
@@ -143,32 +263,12 @@ jobs:
       - name: cargo clippy -D warnings
         run: cargo clippy --all-targets --quiet -- -D warnings
 
-      # `scripts/suite.sh` runs `cargo test --workspace` and, because the README step
-      # further down asks for it, keeps a record of the run for that check to count
-      # from instead of running the suite again.
-      - name: cargo test
-        run: ./scripts/suite.sh
-        env:
-          TRAILRYX_SUITE_RECORD: ${{ runner.temp }}/trailryx-suite-record.txt
-
-      # The substrate must stand on its own. Trivially true today, and the day it
-      # would stop being true, it breaks here.
-      - name: sim crate builds standalone
-        run: cargo test -p trailryx-sim --quiet
-
       # Not an aesthetic: the offline verifier has to be small enough for an auditor
       # to read, and every crate pulled in is a crate somebody has to trust. Narrowed
       # from "workspace-wide" on 30 July 2026, when the SQL facade took DataFusion.
       # The claim follows the reality rather than the other way round.
       - name: zero deps outside the declared
         run: ./scripts/declared-deps.sh
-
-      # The core has to stand up with every adapter absent, which §3.2a requires by
-      # name for the facade and §2a extends to the rest. The exclusions come from the
-      # same file as the check above, because these two held their own copies of the
-      # list once and drifted the first time it changed.
-      - name: core builds without adapters
-        run: cargo test --workspace $(./scripts/declared-deps.sh list) --quiet
 
       # One file, shared with .githooks/pre-push, so the two cannot drift.
       - name: no unsafe
@@ -207,6 +307,9 @@ jobs:
       - name: the gate's own count
         run: ./scripts/gate-count.sh
 
+      - name: every part of the suite, and nothing outside them
+        run: ./scripts/suite-parts-cover-every-test.sh
+
       # Every scenario in features/ is bound to a test that exists, and every binding names
       # one. The hook runs the same check, and the count above holds the two in step.
       - name: every scenario is bound to a test
@@ -224,45 +327,25 @@ jobs:
       - name: determinism, same seed twice
         run: ./scripts/determinism.sh
 
-      # Two verifiers, one pack: the Rust one and `verifier-py/trailryx_verify.py`.
-      # Two implementations that agree prove the format rather than the author.
-      - name: two verifiers agree
-        # A block scalar because the filter ends in `::` and `:: ` on a plain line is
-        # read as a YAML mapping. Not quoted: gate-count.sh counts unquoted commands.
-        run: |
-          cargo test -p trailryx-store --test it two_verifiers:: --quiet
-
-      # A feature nobody builds is a feature that rots, and this one only shows up
-      # in a deployment when it breaks.
-      - name: the TLS builds still work
-        run: ./scripts/tls-builds.sh
-
-      # The FIPS 140-3 build, which is the only configuration `Vault::new` accepts and
-      # which nothing here compiled until 7 August 2026. `aws-lc-fips-sys` builds
-      # AWS-LC from source and needs CMake, Go and a C compiler, all of which are on
-      # the ubuntu image; TRAILRYX_FIPS_REQUIRED=1 makes the script refuse rather than
-      # skip if any of them is ever absent, because a skip here would be a check
-      # passing by not looking. Minutes on a cold cache, seconds on the warm one the
-      # step above it already populated. Free: this repository is public.
-      - name: the fips build still works
-        run: TRAILRYX_FIPS_REQUIRED=1 ./scripts/fips-build.sh
-
-      # Every number the README and docs/components.md state, against the repository.
-      # A README number is a claim with no owner, and an audit on 30 July 2026 found
-      # six crate counts drifted, a dependency figure no reading of the tree
-      # reproduced, and a line off by a factor of two. None was a lie when written.
-      # The test counts come from the run the `cargo test` step above recorded.
-      - name: README numbers are true
-        run: ./scripts/readme-numbers.sh
-        env:
-          TRAILRYX_SUITE_RECORD: ${{ runner.temp }}/trailryx-suite-record.txt
-
       # The surface compat/1.0.json says this repository's 1.0 will freeze, against
       # the code, and against COMPATIBILITY.md, which is rendered from it rather
       # than typed by hand. Written before the tag so the promise is held from
       # today, the same file the hook calls so the two cannot drift.
       - name: compat surface is frozen
         run: ./scripts/compat-surface.sh
+
+  debug-audit:
+    name: gate advisories
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version && cargo --version
 
       # Written when it was trivially green, because there was nothing to audit,
       # and kept for the day that stopped being true. That day was 30 July 2026,
@@ -277,6 +360,50 @@ jobs:
         run: |
           cargo install cargo-audit --version 0.22.2 --locked --quiet
           ./scripts/audit.sh
+
+  gate:
+    name: gate (debug profile)
+    needs: [debug-tests, debug-checks, debug-audit]
+    # `always()`: a skipped job reports success to branch protection, so this one
+    # has to run and say no when a part failed, was cancelled or was skipped.
+    if: always() && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: every part of the debug gate succeeded
+        env:
+          TESTS: ${{ needs.debug-tests.result }}
+          CHECKS: ${{ needs.debug-checks.result }}
+          AUDIT: ${{ needs.debug-audit.result }}
+        run: |
+          echo "tests=$TESTS checks=$CHECKS audit=$AUDIT"
+          [ "$TESTS" = "success" ] && [ "$CHECKS" = "success" ] && [ "$AUDIT" = "success" ]
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo fetch --locked
+
+      - name: the records of both parts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: suite-record-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/suite-records
+
+      # Every number the README and docs/components.md state, against the repository.
+      # A README number is a claim with no owner, and an audit on 30 July 2026 found
+      # six crate counts drifted, a dependency figure no reading of the tree
+      # reproduced, and a line off by a factor of two. None was a lie when written.
+      # The test counts come from the runs the parts of `cargo test` recorded.
+      - name: README numbers are true
+        run: ./scripts/readme-numbers.sh
+        env:
+          TRAILRYX_SUITE_RECORD: ${{ runner.temp }}/suite-records/trailryx-suite-record-sql.txt:${{ runner.temp }}/suite-records/trailryx-suite-record-rest.txt
+          # `cargo tree` must be able to answer here; "skipped" would be a pass.
+          TRAILRYX_DEPS_REQUIRED: "1"
 
   release-gate:
     name: gate (release profile)
