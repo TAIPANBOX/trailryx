@@ -44,13 +44,13 @@ use `git worktree`, `git config --worktree --get core.hooksPath` should answer w
 nothing, and `git config --worktree --unset core.hooksPath` if it does not. An
 absolute value there runs a different checkout's hook against your tree.
 
-`.githooks/pre-push` runs twenty-seven checks and refuses the push if any fails:
+`.githooks/pre-push` runs twenty-eight checks and refuses the push if any fails:
 formatting, clippy with warnings as errors, the tests, a standalone build of the
 substrate crate, a zero-dependency check on every crate outside the SQL facade, a
 build and test of the core with the facade absent, an `unsafe` check, every temp path
 a test builds, whether anything removes them again, whether a test can wait without a bound, whether any crate
 builds more than one integration-test binary, the
-shortcut that lets a push of nothing but deletions run no check at all, the count of these checks against what CI runs, every scenario in `features/` bound to a
+shortcut that lets a push of nothing but deletions run no check at all, the count of these checks against what CI runs, that the parts CI splits the tests into are together the whole suite, every scenario in `features/` bound to a
 test that exists, every field of every configuration struct against the code meant to read it, the determinism
 criterion, the published seed corpus, the two verifiers agreeing on the same packs, a
 reproducible build of the verifier from two different paths, the TLS build of the HTTP

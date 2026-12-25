@@ -67,9 +67,11 @@ note() {
 # because the alternative below compiles and runs the suite again for every crate
 # row. Without it, the suite is run here, as it always was, and that is what the
 # hook does. Every comparison further down is the same on both paths.
+# Several records, one per part of a split run, are given colon-separated.
 record="${TRAILRYX_SUITE_RECORD:-}"
 if [ -n "$record" ]; then
-  if ! per_crate=$(./scripts/suite.sh counts "$record" 2>&1); then
+  IFS=: read -r -a records <<<"$record"
+  if ! per_crate=$(./scripts/suite.sh counts "${records[@]}" 2>&1); then
     printf '%s\n' "$per_crate"
     note "the recorded suite run could not be read, so nothing here was compared against it"
     exit 1
@@ -160,8 +162,11 @@ if deps=$(cargo tree --offline -p trailryx-sql --prefix none 2>/dev/null |
     note "$components says $stated crates behind the facade on $(uname -s) and \`cargo tree\` counts $deps"
 else
   # Said out loud rather than passed silently: a check that cannot run is not a
-  # check that passed.
+  # check that passed. And where the caller says it must be measured, as CI's
+  # summary job does, not running is a failure rather than a line in a log.
   printf 'skipped the dependency count: cargo tree could not resolve offline\n'
+  [ "${TRAILRYX_DEPS_REQUIRED:-0}" != 1 ] ||
+    note "the dependency count was required and could not be measured"
 fi
 
 # The same figure, everywhere else in the tree it is written down.

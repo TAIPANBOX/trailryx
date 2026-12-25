@@ -2,8 +2,14 @@
 #
 # The workspace suite, run once, and what other checks may count from that run.
 #
-#   ./scripts/suite.sh              run `cargo test --workspace`
-#   ./scripts/suite.sh counts FILE  read a recorded run and print its counts
+#   ./scripts/suite.sh                  run `cargo test --workspace`
+#   ./scripts/suite.sh counts FILE...   read recorded runs and print their counts
+#
+# THE PARTS. With TRAILRYX_SUITE_PART set, only that part of the suite runs. CI
+# runs the parts side by side; `scripts/suite-parts.sh` names them,
+# `scripts/suite-parts-cover-every-test.sh` holds that every member is in exactly
+# one, and `counts` refuses a set of records that is short of a part, has one
+# twice, or misses a crate.
 #
 # WHY THIS EXISTS. `scripts/readme-numbers.sh` compares every test count the README
 # states against the suite. It used to get them by running the suite again: once for
@@ -47,7 +53,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 
 # --- counts ----------------------------------------------------------------------
 
-counts() {
+count_one() {
   local rec="$1"
 
   if [ ! -r "$rec" ]; then
@@ -166,23 +172,79 @@ counts() {
   printf '%s\n' "$out" | awk '$1 == "total" || $1 == "crate"' | sort
 }
 
+# One record is a whole run of the workspace. Several are the parts of one, and
+# then they have to be exactly the parts: each once, no crate in two of them, and
+# every crate under crates/ in one. Without that, a part that never reported
+# would make a shorter total that still adds up.
+counts() {
+  local rec out all="" named="" p
+  for rec in "$@"; do
+    if ! out=$(count_one "$rec"); then
+      printf '%s\n' "$out"
+      return 1
+    fi
+    p=$(sed -n 's/^suite-part: //p' "$rec" | head -1)
+    named="$named ${p:-all}"
+    all="$all$out"$'\n'
+  done
+
+  local want got
+  want=$(./scripts/suite-parts.sh list | sort | tr '\n' ' ')
+  got=$(printf '%s\n' $named | sort | tr '\n' ' ')
+  if [ "$got" = "all " ]; then
+    printf '%s' "$all" | grep . | sort
+    return 0
+  fi
+  if [ "$got" != "$want" ]; then
+    printf 'the suite records are for part(s) %sand a run is the parts %sso nothing was counted\n' "$got" "$want"
+    return 1
+  fi
+
+  local twice
+  twice=$(printf '%s' "$all" | awk '$1 == "crate" {print $2}' | sort | uniq -d | tr '\n' ' ')
+  if [ -n "$twice" ]; then
+    printf 'two suite records count the same crate (%s), so nothing was counted\n' "${twice% }"
+    return 1
+  fi
+
+  local dir name missing=""
+  for dir in crates/*/; do
+    name=$(basename "$dir")
+    grep -q "^crate $name " <<<"$all" || missing="$missing $name"
+  done
+  if [ -n "$missing" ]; then
+    printf 'no suite record holds a test binary for:%s, so nothing was counted\n' "$missing"
+    return 1
+  fi
+
+  printf '%s' "$all" | awk '$1 == "total" {t += $2} $1 == "crate" {print} END {printf "total %d\n", t}' | sort
+}
+
 # --- run -------------------------------------------------------------------------
 
 run() {
   local rec="${TRAILRYX_SUITE_RECORD:-}"
+  local part="${TRAILRYX_SUITE_PART:-}"
+  local select=(--workspace) picked word
+  if [ -n "$part" ]; then
+    picked=$(./scripts/suite-parts.sh args "$part") || exit 2
+    select=()
+    for word in $picked; do select+=("$word"); done
+  fi
 
   if [ -z "$rec" ]; then
-    exec cargo test --workspace --quiet
+    exec cargo test "${select[@]}" --quiet
   fi
 
   mkdir -p "$(dirname "$rec")"
   printf 'suite-head: %s\n' "$(git rev-parse HEAD)" >"$rec"
+  printf 'suite-part: %s\n' "${part:-all}" >>"$rec"
 
   # Cargo's own progress lines are kept (the "Running" headers are what attribute the
   # results), libtest is asked for its terse form so the log stays readable, and the
   # build messages go to the record but not to the log. `tee` would hide cargo's exit
   # status, so it is read from PIPESTATUS before anything else runs.
-  cargo test --workspace --message-format json-render-diagnostics -- --quiet 2>&1 |
+  cargo test "${select[@]}" --message-format json-render-diagnostics -- --quiet 2>&1 |
     tee -a "$rec" |
     grep -v '^{"reason":'
   local status=${PIPESTATUS[0]}
@@ -194,14 +256,15 @@ run() {
 case "${1:-run}" in
   run) run ;;
   counts)
-    if [ "$#" -ne 2 ]; then
-      printf 'usage: %s counts FILE\n' "$0" >&2
+    if [ "$#" -lt 2 ]; then
+      printf 'usage: %s counts FILE...\n' "$0" >&2
       exit 2
     fi
-    counts "$2"
+    shift
+    counts "$@"
     ;;
   *)
-    printf 'usage: %s [run | counts FILE]\n' "$0" >&2
+    printf 'usage: %s [run | counts FILE...]\n' "$0" >&2
     exit 2
     ;;
 esac

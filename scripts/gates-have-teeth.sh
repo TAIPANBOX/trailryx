@@ -834,6 +834,150 @@ run_case "no-reader-leaves-a-pipe-early: a here-string has no pipe to leave" pas
 	'./scripts/no-reader-leaves-a-pipe-early.sh' \
 	"$(py 'edit("scripts/bounded-waits.sh", "#!/usr/bin/env bash\n", "#!/usr/bin/env bash\ngrep -q x <<<x\n")')"
 
+# ---------------------------------------------------------------------------
+# The suite split in two for CI. The static gate first: a part lost, a crate in
+# two, an empty list, a filter that would drop the doc tests, the matrix short of
+# a part, and a verdict job that does not wait for a part or lets a red one by.
+SPLIT='./scripts/suite-parts-cover-every-test.sh'
+noop_split="$(py 'edit("scripts/suite-parts.sh", "set -uo pipefail", "set -uo pipefail")')"
+
+run_case "suite-parts: the committed split passes" pass "$SPLIT" "$noop_split"
+
+run_case "suite-parts: a rewritten comment is not a finding" pass "$SPLIT" \
+	"$(py 'edit(".github/workflows/ci.yml", "# THE DEBUG GATE IS SEVERAL JOBS AND A VERDICT.", "# part: [sql] needs: [] if: success() is only prose here.")')"
+
+run_case "suite-parts: a part is lost" fail "$SPLIT" \
+	"$(py 'edit("scripts/suite-parts.sh", "sql\\nrest\\n", "sql\\n")')" \
+	"is in no part"
+
+run_case "suite-parts: a crate runs in two parts" fail "$SPLIT" \
+	"$(py 'edit("scripts/suite-parts.sh", "--workspace --exclude trailryx-sql ;;", "--workspace ;;")')" \
+	"trailryx-sql is in 2 parts"
+
+run_case "suite-parts: the list of parts is empty" fail "$SPLIT" \
+	"$(py 'edit("scripts/suite-parts.sh", "printf \x27sql\\nrest\\n\x27", "true")')" \
+	"names no part"
+
+run_case "suite-parts: a part filters targets" fail "$SPLIT" \
+	"$(py 'edit("scripts/suite-parts.sh", "-p trailryx-sql ;;", "-p trailryx-sql --lib ;;")')" \
+	"may only choose whole packages"
+
+run_case "suite-parts: the matrix is without the last part" fail "$SPLIT" \
+	"$(py 'edit(".github/workflows/ci.yml", "part: [sql, rest]", "part: [sql]")')" \
+	"the matrix in ci.yml lists"
+
+run_case "suite-parts: the verdict does not wait for the parts" fail "$SPLIT" \
+	"$(py 'edit(".github/workflows/ci.yml", "needs: [debug-tests, debug-checks, debug-audit]", "needs: [debug-checks, debug-audit]")')" \
+	"does not wait for debug-tests"
+
+run_case "suite-parts: the verdict ignores a red part" fail "$SPLIT" \
+	"$(py 'edit(".github/workflows/ci.yml", "[ \"$TESTS\" = \"success\" ] && ", "")')" \
+	"does not require success from debug-tests"
+
+run_case "suite-parts: the verdict does not always run" fail "$SPLIT" \
+	"$(py 'edit(".github/workflows/ci.yml", "if: always() && github", "if: github")')" \
+	"does not always run"
+
+run_case "suite-parts: the README step is short of a record" fail "$SPLIT" \
+	"$(py 'edit(".github/workflows/ci.yml", ":${{ runner.temp }}/suite-records/trailryx-suite-record-rest.txt", "")')" \
+	"not given the record of part rest"
+
+# And what actually ran: the records of the parts, counted together. They are the
+# synthetic record above cut in two, with a zero-test binary for every crate that
+# has no row, since a real part runs one for each crate it builds.
+mkdir -p "$baseline_dir/parts"
+export TEETH_SQL="$baseline_dir/parts/sql.txt" TEETH_REST="$baseline_dir/parts/rest.txt"
+
+split_record() {
+	fresh_record
+	python3 - "$TEETH_REC" "$TEETH_SQL" "$TEETH_REST" <<'PY'
+import glob, os, re, sys
+
+whole, sql, rest = sys.argv[1:4]
+lines = open(whole).read().split("\n")
+head = lines[0]
+messages = [l for l in lines if l.startswith("{")]
+blocks, block = {}, None
+for l in lines:
+    m = re.match(r"     Running .*deps/(trailryx_[a-z0-9_]+)-", l)
+    if m:
+        block = blocks.setdefault(m.group(1).replace("_", "-"), [])
+    if block is not None and not l.startswith("suite-"):
+        block.append(l)
+for d in sorted(glob.glob("crates/*/")):
+    crate = os.path.basename(d.rstrip("/"))
+    if crate in blocks:
+        continue
+    exe = "/w/target/debug/deps/%s-ffffffffffffffff" % crate.replace("-", "_")
+    messages.append('{"reason":"compiler-artifact","manifest_path":"/w/crates/%s/Cargo.toml","executable":"%s"}' % (crate, exe))
+    blocks[crate] = ["     Running unittests src/lib.rs (target/debug/deps/%s)" % os.path.basename(exe), "",
+                     "running 0 tests", "test result: ok. 0 passed; 0 failed", ""]
+for path, part, crates in ((sql, "sql", ["trailryx-sql"]), (rest, "rest", [c for c in blocks if c != "trailryx-sql"])):
+    body = [l for c in crates for l in blocks[c]]
+    open(path, "w").write("\n".join([head, "suite-part: " + part] + messages + body + ["suite-exit-status: 0"]) + "\n")
+PY
+}
+
+# Whatever records are there, as the summary job reads whatever it downloaded.
+BOTH='./scripts/suite.sh counts "${TEETH_SQL%/*}"/*.txt'
+
+split_record
+run_case "suite-counts: the records of both parts are counted" pass \
+	"$BOTH"' | grep "^total [1-9]" >/dev/null' "$noop_split"
+
+split_record
+run_case "suite-counts: a part's record never arrived" fail "$BOTH" \
+	"$(py 'import os
+os.remove(os.environ["TEETH_SQL"])')" \
+	"a run is the parts"
+
+split_record
+run_case "suite-counts: one part twice and the other never" fail "$BOTH" \
+	"$(py 'import os
+s = open(os.environ["TEETH_REST"]).read()
+open(os.environ["TEETH_SQL"], "w").write(s)')" \
+	"a run is the parts"
+
+split_record
+run_case "suite-counts: a crate counted by both parts" fail "$BOTH" \
+	"$(py 'import os
+s = open(os.environ["TEETH_REST"]).read()
+open(os.environ["TEETH_SQL"], "w").write(s.replace("suite-part: rest", "suite-part: sql"))')" \
+	"two suite records count the same crate"
+
+split_record
+run_case "suite-counts: a crate in neither record" fail "$BOTH" \
+	"$(py 'import os, re
+p = os.environ["TEETH_REST"]
+s = open(p).read()
+out = re.sub(r"     Running unittests src/lib.rs \(target/debug/deps/trailryx_sim-[0-9a-f]+\)\n\nrunning \d+ tests\n\.*\ntest result: .*\n", "", s)
+assert out != s
+open(p, "w").write(out)')" \
+	"no suite record holds a test binary for: trailryx-sim"
+
+split_record
+run_case "readme-numbers: the records of both parts agree with the table" pass \
+	'TRAILRYX_SUITE_RECORD="$TEETH_SQL:$TEETH_REST" ./scripts/readme-numbers.sh' "$noop_split"
+
+# The dependency count needs `cargo tree`. Where the caller requires it, not being
+# able to ask is a failure rather than a "skipped" line in a log. A stand-in cargo
+# answers with the stated figure, so this needs no fetched dependencies.
+export TEETH_SHIM="$baseline_dir/shim"
+mkdir -p "$TEETH_SHIM"
+case "$(uname -s)" in
+Darwin) TEETH_DEPS=$(grep -o 'and \*\*[0-9]*\*\* on macOS' docs/components.md | grep -o '[0-9]*') ;;
+*) TEETH_DEPS=$(grep -o '\*\*[0-9]* third-party crates\*\*' docs/components.md | grep -o '[0-9]*') ;;
+esac
+printf '#!/bin/sh\nawk "BEGIN { for (i = 0; i < %s; i++) print \\"dep\\" i }"\n' "$TEETH_DEPS" >"$TEETH_SHIM/cargo"
+chmod +x "$TEETH_SHIM/cargo"
+
+split_record
+run_case "readme-numbers: a required dependency count that cannot be measured" fail \
+	'PATH="$TEETH_SHIM:$PATH" TRAILRYX_DEPS_REQUIRED=1 TRAILRYX_SUITE_RECORD="$TEETH_SQL:$TEETH_REST" ./scripts/readme-numbers.sh' \
+	"$(py 'import os
+open(os.environ["TEETH_SHIM"] + "/cargo", "w").write("#!/bin/sh\nexit 101\n")')" \
+	"was required and could not be measured"
+
 run_case "no-reader-leaves-a-pipe-early: a substitution in quotes reads through the pipe" fail \
 	'./scripts/no-reader-leaves-a-pipe-early.sh' \
 	"$(py 'edit("scripts/bounded-waits.sh", "#!/usr/bin/env bash\n", "#!/usr/bin/env bash\nx=\"$(printf y | grep -m1 y)\"\n")')" \
