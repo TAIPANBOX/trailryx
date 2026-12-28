@@ -799,6 +799,57 @@ edit(os.environ["TEETH_REC"], "suite-exit-status: 0", "suite-exit-status: 101")'
 # must not be flagged; the last ones break the gate itself, because a reader that has stopped matching
 # reports what a clean tree reports.
 
+# Invariant 61: CLAUDE.md lists the invariants, docs/invariants/ holds their text.
+# The planted citation is assembled, so this file never trips the gate it tests.
+run_case "invariants-are-indexed: a text no line of CLAUDE.md names" fail \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'edit("CLAUDE.md", [l for l in open("CLAUDE.md") if l.startswith("- 3 ")][0], "")')" \
+	"3.md is not listed"
+
+run_case "invariants-are-indexed: a line with no text behind it" fail \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'l = [l for l in open("CLAUDE.md") if l.startswith("- 3 ")][0]
+edit("CLAUDE.md", l, l + "- 999 A rule nobody wrote down.\n")')" \
+	"999.md does not hold it"
+
+run_case "invariants-are-indexed: one invariant listed twice" fail \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'l = [l for l in open("CLAUDE.md") if l.startswith("- 3 ")][0]
+edit("CLAUDE.md", l, l + l)')" \
+	"lists invariant 3 twice"
+
+run_case "invariants-are-indexed: the title in the list is not the one in the file" fail \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'l = [l for l in open("CLAUDE.md") if l.startswith("- 3 ")][0]
+edit("CLAUDE.md", l, l.replace("adapter absent", "adapter missing"))')" \
+	"the title of invariant 3 differs"
+
+run_case "invariants-are-indexed: a text that opens with another number" fail \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'edit("docs/invariants/3.md", "3. **", "4. **")')" \
+	"3.md does not open with"
+
+run_case "invariants-are-indexed: a citation of an invariant nobody wrote" fail \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'open("README.md", "a").write("\nSee CLAUDE" + ".md invariant 999.\n")')" \
+	"which does not exist"
+
+run_case "invariants-are-indexed: CLAUDE.md over its ceiling" fail \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'open("CLAUDE.md", "a").write("\n" + "a long rule " * 3400 + "\n")')" \
+	"over its ceiling"
+
+run_case "invariants-are-indexed: the list is gone, so nothing is measured" fail \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'edit("CLAUDE.md", "\n## Invariants\n", "\n## Rules\n")')" \
+	"measured nothing"
+
+run_case "invariants-are-indexed: a title reworded in both places" pass \
+	'./scripts/invariants-are-indexed.sh' \
+	"$(py 'l = [l for l in open("CLAUDE.md") if l.startswith("- 3 ")][0]
+edit("CLAUDE.md", l, l.replace("adapter absent", "adapter missing"))
+edit("docs/invariants/3.md", "adapter absent", "adapter missing")')"
+
 run_case "no-reader-leaves-a-pipe-early: a gate pipes its text into grep -q again" fail \
 	'./scripts/no-reader-leaves-a-pipe-early.sh' \
 	"$(py 'edit("scripts/gate-count.sh", "grep -q text <<<\"$(file \"$f\")\" || continue", "file \"$f\" | grep -q text || continue")')" \
