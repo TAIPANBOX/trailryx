@@ -35,7 +35,6 @@ Invariants 9, 10, 15, 17 and 27 are held by nothing but their own sentence; what
 - 14 Every adapter passes the conformance suite before it enters a build.
 - 15 Never fix the shard count by counting cores, and never re-split it.
 - 16 If two places need the same value, export it from one and import it in both.
-- 49 The P-256 verifier depends on nothing, and each of its three checks is held by a test that goes red when the check is removed.
 
 ### Planes, fields and vocabularies
 
@@ -55,6 +54,7 @@ Invariants 9, 10, 15, 17 and 27 are held by nothing but their own sentence; what
 - 39 A custodian's destruction is durable before it is reported, and every other failure it can have points at refusing rather than at opening.
 - 40 The stored form of a key pair holds every part that cannot be recomputed, and the test that says which is which is pinned against the library.
 - 46 A sealed root is signed under the store's key by Keyryx, or the pack says it is not, and a root signed late is signed under the time it was sealed.
+- 49 The P-256 verifier depends on nothing, and each of its three checks is held by a test that goes red when the check is removed.
 - 52 @decided 2026-10-19: the secure default is the product's default, so the seal keeps only a Keyryx signature it has checked itself, under the one key it is pinned to, and does not start with Keyryx configured and no pin.
 - 55 Every TLS endpoint prefers the hybrid post-quantum key exchange, and the groups are pinned in code, never left to feature flags.
 
