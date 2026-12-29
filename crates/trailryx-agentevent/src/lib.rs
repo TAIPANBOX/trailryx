@@ -294,6 +294,26 @@
 //! this door can take as they are, or a rule that reads `data` for one type. The
 //! event is not lost meanwhile: it is on the bus in wardryx's own hash chain.
 //!
+//! # Three that map onto a type already here
+//!
+//! `agent_risk` (idryx) reads as [`trailryx_record::EventType::IdentityFinding`]
+//! and `tool_call_cancelled` and `tool_call_outcome` (tokenfuse) read as
+//! [`trailryx_record::EventType::ToolCall`]. None is one more finding or one
+//! more call, and the verdict says so: all three carry one, where
+//! `identity_finding` and `tool_call` carry none. `call_id`, the level and the
+//! outcome stay in the payload plane, so the join between a call and what
+//! became of it is made there.
+//!
+//! All three need a run, as every record does. `agent-passport`'s example
+//! `agent_risk` line carries no `run_id` and is counted as
+//! [`Rejection::NoRunId`]; idryx stamps one on each line it writes, naming the
+//! process that wrote it, which is the reading `run_id` already has for
+//! `identity_finding`.
+//!
+//! idryx writes `agent_risk` to a stream of its own, `idryx-risk.ndjson`.
+//! Nothing here derives a source from a file name: `trailryx-node events` reads
+//! the file it is given, and `source` travels in the payload.
+//!
 //! # The two that got types of their own, and what that cost
 //!
 //! `alert_sent` is heraldyx saying it mailed a person about a run. It is not a
@@ -504,7 +524,14 @@ use trailryx_record::{
 /// calls refused for a key's rate and of calls priced by a fallback starts at
 /// 116. A reader who finds none before it is looking at a reader that could not
 /// write them down, not at a gateway that never limited or never guessed a price.
-pub const MAPPER_VERSION: MapperVersion = MapperVersion(116);
+///
+/// 117 is the reading that maps `agent_risk`, `tool_call_cancelled` and
+/// `tool_call_outcome`, registered in SPEC 6.2 on 29 December 2026. All three
+/// were unknown types before it, refused and counted, and the cursor moved past
+/// them, so the trail of risk levels and of cancelled or unanswered tool calls
+/// starts at 117. No record type or wire code was added: a build that reads
+/// records from before this one reads these.
+pub const MAPPER_VERSION: MapperVersion = MapperVersion(117);
 
 /// The one subject agent-passport SPEC 6.2 reserves for a caller that named no
 /// agent (2026-10-14), e.g. a key scan TokenFuse refused for its client key.
@@ -992,6 +1019,38 @@ fn mapping_for(kind: &str) -> Option<Mapping> {
         // is not `Info` the way a dispatched notification is: that one is a thing
         // that happened, this one is somebody saying look.
         "identity_finding" => m(EventType::IdentityFinding, None, None, Severity::Warning),
+        // Idryx's one level for one agent, a summary of its own findings. It
+        // shares their type, and `NotApplicable` is what tells the two apart
+        // once the payload is erased: a level decides nothing and is not one
+        // more finding. The level is in `data` and is not read, so a record
+        // says a level was reported, and the envelope's severity is its band.
+        "agent_risk" => m(
+            EventType::IdentityFinding,
+            Some(Verdict::NotApplicable),
+            None,
+            Severity::Warning,
+        ),
+        // The two records that follow a `tool_call`, about that same call. Both
+        // carry a verdict and `tool_call` carries none, so a count of calls made
+        // from metadata alone does not count one call twice.
+        //
+        // A cancellation is the caller asking the tool to stop and is no evidence
+        // that it did: `NotApplicable`.
+        "tool_call_cancelled" => m(
+            EventType::ToolCall,
+            Some(Verdict::NotApplicable),
+            None,
+            Severity::Notice,
+        ),
+        // The brokered call ended with no answer. `Failed` is about the call,
+        // not the tool, which may have run; no `ErrorCode`, because `unknown`
+        // and `abandoned` are in `data` and name no single cause.
+        "tool_call_outcome" => m(
+            EventType::ToolCall,
+            Some(Verdict::Failed),
+            None,
+            Severity::Warning,
+        ),
         // A notification left for a person. No verdict and no error, and both are
         // deliberate rather than unfinished: heraldyx's `data` carries an
         // `outcome` member reading "accepted" or "refused", and reading either
