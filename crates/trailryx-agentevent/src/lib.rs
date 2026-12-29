@@ -306,9 +306,8 @@
 //!
 //! All three need a run, as every record does. `agent-passport`'s example
 //! `agent_risk` line carries no `run_id` and is counted as
-//! [`Rejection::NoRunId`]; idryx stamps one on each line it writes, naming the
-//! process that wrote it, which is the reading `run_id` already has for
-//! `identity_finding`.
+//! [`Rejection::NoRunId`]. idryx stamps one on every finding it writes, naming
+//! the process that wrote it, and a level recorded here needs the same.
 //!
 //! idryx writes `agent_risk` to a stream of its own, `idryx-risk.ndjson`.
 //! Nothing here derives a source from a file name: `trailryx-node events` reads
