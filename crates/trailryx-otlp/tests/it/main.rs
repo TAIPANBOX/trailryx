@@ -18,3 +18,4 @@ mod jsonl;
 mod mapping;
 mod planes;
 mod shapes;
+mod tokenfuse;
