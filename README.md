@@ -83,7 +83,7 @@ Nothing here needs a Rust toolchain, a clone, or a build.
 **The receiver**, as an image:
 
 ```bash
-docker pull ghcr.io/taipanbox/trailryx:v1.9.0
+docker pull ghcr.io/taipanbox/trailryx:v1.10.0
 ```
 
 That word used to be "the server", and it was doing work no reader could check.
@@ -108,7 +108,7 @@ from the network with no authentication is refused before the socket opens, so
 ```bash
 printf 'a-long-random-shared-secret\n' > token
 docker run -p 4318:4318 -v "$PWD/token:/token:ro" \
-  ghcr.io/taipanbox/trailryx:v1.9.0 --bind 0.0.0.0:4318 --token-file /token
+  ghcr.io/taipanbox/trailryx:v1.10.0 --bind 0.0.0.0:4318 --token-file /token
 ```
 
 That answers `401` without the secret and accepts OTLP with it. The one path that
@@ -144,7 +144,7 @@ The receiver above stores nothing. The process that stores is `trailryx-node`,
 with its own image:
 
 ```bash
-docker pull ghcr.io/taipanbox/trailryx-node:v1.9.0
+docker pull ghcr.io/taipanbox/trailryx-node:v1.10.0
 ```
 
 Or from source, which needs nothing but a toolchain:

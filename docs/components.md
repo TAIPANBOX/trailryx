@@ -29,7 +29,7 @@ flowchart TB
   ENG["Engram: memory"] -->|"reflect via base_url"| TF
   ENG ==> BUS
   BUS ==> IDX["Idryx: identity graph, detectors, Agent-BOM"]
-  IDX ==>|"identity_finding"| BUS
+  IDX ==>|"identity_finding / agent_risk"| BUS
   BUS ==> QX["Qryx: crypto / PQC, passport + hash-chain scan"]
   QX ==>|"crypto events"| BUS
   BUS ==> VX["Verdryx: quality / drift"]
