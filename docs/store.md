@@ -5,7 +5,7 @@
 As an image, since v0.1.2:
 
 ```bash
-docker pull ghcr.io/taipanbox/trailryx-node:v1.9.0
+docker pull ghcr.io/taipanbox/trailryx-node:v1.10.0
 ```
 
 It carries `trailryx-node` and `trailryx-verify` on busybox, and it has no
@@ -49,6 +49,11 @@ a third command takes a file of them:
 ```bash
 trailryx-node events --file traces.ndjson --data ./trailryx-data
 ```
+
+One run takes one file. Idryx writes its findings and its per-agent risk levels
+(`agent_risk`, from Idryx 1.6.0, `idryx serve` with `IDRYX_RISK_EVENTS`) to two
+different journals, so give it each of them; the second is named
+`idryx-risk.ndjson`.
 
 **It is safe to put on a timer.** The command remembers where it stopped in each
 file, so running it again on an unchanged file reads nothing, writes nothing and
