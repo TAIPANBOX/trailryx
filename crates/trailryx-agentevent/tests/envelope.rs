@@ -2976,6 +2976,217 @@ fn every_rejection_noted_once_is_one_lost_line() {
     assert_eq!(only_claims.lost(), 3);
 }
 
+// ---------------------------------------------------------------------------
+// One level per agent (idryx) and what became of a tool call (tokenfuse),
+// SPEC 6.2, added 29 December 2026
+// ---------------------------------------------------------------------------
+
+/// The three lines agent-passport added to `examples/events.ndjson`, verbatim.
+const SPEC_RISK_EXAMPLE: &str = r#"{"schema": "taipanbox.dev/agent-event/v1.0", "ts": "2026-12-29T09:00:00.000Z", "source": "idryx", "type": "agent_risk", "severity": "low", "agent_id": "agent://acme-bank.example/support/tier1-bot", "data": {"schema": "idryx.risk/v1", "level": "unknown", "previous": "baseline", "reasons": ["not_observed:spend_firewall"], "compound": [], "at_least": false, "not_read": ["egress"], "declared_out": ["skills"], "refresh": false}}"#;
+const SPEC_CANCELLED_EXAMPLE: &str = r#"{"schema": "taipanbox.dev/agent-event/v1.0", "ts": "2026-12-29T09:01:00.000Z", "source": "tokenfuse", "type": "tool_call_cancelled", "severity": "low", "agent_id": "agent://acme-bank.example/support/tier1-bot", "run_id": "run-9002", "data": {"call_id": "tc-01JG7Q2M", "tool": "payments.refund", "upstream": "https://mcp.acme-bank.example/payments", "may_have_run": true}}"#;
+const SPEC_OUTCOME_EXAMPLE: &str = r#"{"schema": "taipanbox.dev/agent-event/v1.0", "ts": "2026-12-29T09:01:00.400Z", "source": "tokenfuse", "type": "tool_call_outcome", "severity": "medium", "agent_id": "agent://acme-bank.example/support/tier1-bot", "run_id": "run-9002", "data": {"call_id": "tc-01JG7Q2M", "tool": "payments.refund", "upstream": "https://mcp.acme-bank.example/payments", "outcome": "abandoned", "may_have_run": true}}"#;
+
+/// The three, mapped under one roof: event type, verdict and the registry's band.
+const FOLLOWING_TYPES: [(&str, EventType, Verdict, Severity); 3] = [
+    (
+        "agent_risk",
+        EventType::IdentityFinding,
+        Verdict::NotApplicable,
+        Severity::Warning,
+    ),
+    (
+        "tool_call_cancelled",
+        EventType::ToolCall,
+        Verdict::NotApplicable,
+        Severity::Notice,
+    ),
+    (
+        "tool_call_outcome",
+        EventType::ToolCall,
+        Verdict::Failed,
+        Severity::Warning,
+    ),
+];
+
+/// A level is a summary of an identity plane's findings, so it reads as
+/// `identity_finding` does, with one difference in the metadata plane that
+/// survives erasure: a finding carries no verdict and a level carries
+/// `NotApplicable`, so the two can be told apart with the payload gone.
+#[test]
+fn an_agent_risk_level_is_an_identity_record_that_is_not_a_finding() {
+    for (level, wire, severity) in [
+        ("critical", "critical", Severity::Critical),
+        ("high", "high", Severity::Error),
+        ("elevated", "medium", Severity::Warning),
+        ("unknown", "low", Severity::Notice),
+        ("baseline", "info", Severity::Info),
+    ] {
+        let data = format!(
+            r#","data":{{"schema":"idryx.risk/v1","level":"{level}","reasons":["egress_drift:high"]}}"#
+        );
+        let raw = line("agent_risk", &data).replace(
+            r#""severity":"critical""#,
+            &format!(r#""severity":"{wire}""#),
+        );
+        let unit = map(OURS, &raw);
+        let got = unit.as_ref().map(|u| {
+            (
+                u.meta.event_type,
+                u.meta.verdict,
+                u.meta.error,
+                u.meta.severity,
+            )
+        });
+        assert_eq!(
+            got,
+            Ok((
+                EventType::IdentityFinding,
+                Some(Verdict::NotApplicable),
+                None,
+                severity
+            )),
+            "{level}"
+        );
+        let unit = unit.expect("asserted above");
+        assert_eq!(unit.meta.mapper, MAPPER_VERSION);
+        assert!(
+            payload_text(&unit).contains(level),
+            "{level} is not in the payload"
+        );
+    }
+}
+
+/// `data` is not read for these three any more than for any other type, so an
+/// unknown level, an unknown outcome, a missing `call_id` or an oversized string
+/// changes nothing in the metadata plane and reaches the payload as written.
+#[test]
+fn nothing_in_data_moves_the_record_of_the_three_new_types() {
+    let long = "x".repeat(100_000);
+    let datas = [
+        r#"{"level":"purple"}"#.to_owned(),
+        r#"{}"#.to_owned(),
+        r#"{"call_id":null,"tool":7,"outcome":"exploded","may_have_run":"no"}"#.to_owned(),
+        r#"{"tool":"payments.refund"}"#.to_owned(),
+        format!(r#"{{"call_id":"{long}","level":"{long}"}}"#),
+        r#""a string where an object belongs""#.to_owned(),
+    ];
+    for (kind, event_type, verdict, _) in FOLLOWING_TYPES {
+        let control = map(OURS, &line(kind, r#","data":{}"#)).map(|u| u.meta);
+        for data in &datas {
+            let unit = map(OURS, &line(kind, &format!(r#","data":{data}"#)));
+            assert_eq!(
+                unit.as_ref().map(|u| (u.meta.event_type, u.meta.verdict)),
+                Ok((event_type, Some(verdict))),
+                "{kind} {data:.80}"
+            );
+            let unit = unit.expect("asserted above");
+            assert_eq!(
+                Ok(unit.meta.clone()),
+                control,
+                "{kind}: data moved the metadata"
+            );
+            assert!(
+                payload_text(&unit).contains("data\t"),
+                "{kind}: data was dropped"
+            );
+        }
+    }
+}
+
+/// `tool_call` carries no verdict and its two follow-ups carry one, so counting
+/// calls from metadata alone never counts one call twice or three times.
+#[test]
+fn a_record_that_follows_a_tool_call_never_reads_as_a_second_call() {
+    let id = r#","data":{"call_id":"tc-1","tool":"payments.refund"}"#;
+    let call = map(OURS, &line("tool_call", id)).map(|u| (u.meta.event_type, u.meta.verdict));
+    assert_eq!(call, Ok((EventType::ToolCall, None)));
+    for (kind, verdict) in [
+        ("tool_call_cancelled", Verdict::NotApplicable),
+        ("tool_call_outcome", Verdict::Failed),
+    ] {
+        let unit = map(OURS, &line(kind, id));
+        assert_eq!(
+            unit.as_ref()
+                .map(|u| (u.meta.event_type, u.meta.verdict, u.meta.error)),
+            Ok((EventType::ToolCall, Some(verdict), None)),
+            "{kind}"
+        );
+        assert!(payload_text(&unit.expect("asserted above")).contains("tc-1"));
+    }
+}
+
+#[test]
+fn a_new_type_with_no_severity_takes_the_registry_band() {
+    for (kind, _, _, severity) in FOLLOWING_TYPES {
+        let raw = line(kind, "").replace(r#""severity":"critical","#, "");
+        assert!(!raw.contains("severity"));
+        assert_eq!(
+            map(OURS, &raw).map(|u| u.meta.severity),
+            Ok(severity),
+            "{kind}"
+        );
+    }
+}
+
+/// The door's rules for a known type hold for these three: a record needs a
+/// subject the estate issued, in this trust domain, a run and a time.
+#[test]
+fn a_new_type_missing_what_a_record_needs_is_refused_by_name() {
+    for (kind, _, _, _) in FOLLOWING_TYPES {
+        let good = line(kind, "");
+        let cases = [
+            (
+                good.replace(r#","run_id":"run-8842""#, ""),
+                Rejection::NoRunId,
+            ),
+            (
+                good.replace("agent://acme.example/support/tier1-bot", "tier1-bot"),
+                Rejection::NoAgent,
+            ),
+            (
+                good.replace("agent://acme.example", "claimed:agent://acme.example"),
+                Rejection::ClaimedSubject,
+            ),
+            (
+                good.replace("agent://acme.example", "agent://other.example"),
+                Rejection::ForeignTrustDomain,
+            ),
+            (
+                good.replace("2026-07-09T03:12:44.100Z", "today"),
+                Rejection::BadTime,
+            ),
+        ];
+        for (raw, want) in cases {
+            assert_ne!(raw, good, "{kind}: the case changed nothing");
+            assert_eq!(map(OURS, &raw).map(|_| ()), Err(want), "{kind} {raw}");
+        }
+    }
+}
+
+/// The specification's own three lines. The level there carries no `run_id`,
+/// which the envelope allows and a record does not, so it is refused by that
+/// name, as `policy_deny` without a run is above.
+#[test]
+fn the_specs_risk_and_tool_call_examples_map_or_are_refused_by_name() {
+    assert_eq!(
+        map(SPEC_DOMAIN, SPEC_RISK_EXAMPLE).map(|_| ()),
+        Err(Rejection::NoRunId)
+    );
+    let with_run =
+        SPEC_RISK_EXAMPLE.replace(r#""data": {"#, r#""run_id": "idryx-1798534800", "data": {"#);
+    assert_eq!(
+        map(SPEC_DOMAIN, &with_run).map(|u| u.meta.event_type),
+        Ok(EventType::IdentityFinding)
+    );
+    for raw in [SPEC_CANCELLED_EXAMPLE, SPEC_OUTCOME_EXAMPLE] {
+        assert_eq!(
+            map(SPEC_DOMAIN, raw).map(|u| u.meta.event_type),
+            Ok(EventType::ToolCall),
+            "{raw}"
+        );
+    }
+}
+
 #[test]
 fn a_trust_domain_that_cannot_form_an_agent_identifier_is_refused_at_start() {
     use trailryx_agentevent::ConfigError;
